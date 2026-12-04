@@ -87,14 +87,31 @@ class Session(
     var programName: String,
     var finished: Boolean,
     val sets: MutableList<SetLog>,
-    var lastModified: Long
+    var lastModified: Long,
+    // Phase 4: a note for the whole workout and one per exercise (by name), shown next time.
+    var note: String = "",
+    val exNotes: MutableMap<String, String> = mutableMapOf()
 ) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", id).put("date", date).put("programId", programId)
-        .put("programName", programName).put("finished", finished)
-        .put("sets", JSONArray().apply { sets.forEach { put(it.toJson()) } })
-        .put("lastModified", lastModified)
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+            .put("id", id).put("date", date).put("programId", programId)
+            .put("programName", programName).put("finished", finished)
+            .put("sets", JSONArray().apply { sets.forEach { put(it.toJson()) } })
+            .put("lastModified", lastModified)
+        // Only written when used, so older workouts compare as unchanged on import.
+        if (note.isNotBlank()) o.put("note", note)
+        if (exNotes.isNotEmpty()) o.put("exNotes", JSONObject().apply { exNotes.forEach { (k, v) -> put(k, v) } })
+        return o
+    }
 }
+
+class DevNote(var id: String, var date: String, var text: String, var lastModified: Long) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("date", date).put("text", text).put("lastModified", lastModified)
+}
+
+const val DEFAULT_IDENTITY = "I'm someone who never misses twice."
+val DEFAULT_HABITS = listOf("Protein target", "8k+ steps", "2–3 L water", "7+ h sleep")
 
 class WeightEntry(var id: String, var date: String, var kg: Double, var lastModified: Long) {
     fun toJson(): JSONObject = JSONObject()
@@ -140,7 +157,12 @@ class AppData(
     val cardio: MutableList<CardioEntry> = mutableListOf(),
     val waists: MutableList<WaistEntry> = mutableListOf(),
     val swaps: MutableList<Swap> = mutableListOf(),
-    val milestonesShown: MutableList<Int> = mutableListOf()
+    val milestonesShown: MutableList<Int> = mutableListOf(),
+    // Phase 4: identity line, daily checkbox habits, which habits were ticked per day, developer notes.
+    var identity: String = DEFAULT_IDENTITY,
+    val habits: MutableList<String> = DEFAULT_HABITS.toMutableList(),
+    val habitDone: MutableMap<String, MutableList<String>> = mutableMapOf(),
+    val devNotes: MutableList<DevNote> = mutableListOf()
 )
 
 fun AppData.toJson(): JSONObject = JSONObject()
@@ -159,6 +181,12 @@ fun AppData.toJson(): JSONObject = JSONObject()
     .put("waists", JSONArray().apply { waists.forEach { put(it.toJson()) } })
     .put("swaps", JSONArray().apply { swaps.forEach { put(it.toJson()) } })
     .put("milestonesShown", JSONArray().apply { milestonesShown.forEach { put(it) } })
+    .put("identity", identity)
+    .put("habits", JSONArray().apply { habits.forEach { put(it) } })
+    .put("habitDone", JSONObject().apply {
+        habitDone.filterValues { it.isNotEmpty() }.forEach { (d, l) -> put(d, JSONArray().apply { l.forEach { put(it) } }) }
+    })
+    .put("devNotes", JSONArray().apply { devNotes.forEach { put(it.toJson()) } })
 
 private fun strings(o: JSONObject, key: String): MutableList<String> {
     val a = o.optJSONArray(key) ?: return mutableListOf()
@@ -212,9 +240,21 @@ private fun parseSession(o: JSONObject): Session {
             it.optBoolean("done", false)
         )
     }.toMutableList()
+    val exNotes = mutableMapOf<String, String>()
+    o.optJSONObject("exNotes")?.let { n -> n.keys().forEach { k -> n.optString(k, "").let { if (it.isNotBlank()) exNotes[k] = it } } }
     return Session(idOrNew(o), checkDate(o.getString("date")), o.optString("programId", ""),
         o.optString("programName", "Workout"), o.optBoolean("finished", false), sets,
-        o.optLong("lastModified", 0L))
+        o.optLong("lastModified", 0L), o.optString("note", ""), exNotes)
+}
+
+private fun parseDevNote(o: JSONObject): DevNote =
+    DevNote(idOrNew(o), checkDate(o.getString("date")), o.optString("text", ""), o.optLong("lastModified", 0L))
+
+private fun parseHabitDone(o: JSONObject?): MutableMap<String, MutableList<String>> {
+    val out = mutableMapOf<String, MutableList<String>>()
+    o ?: return out
+    o.keys().forEach { k -> checkDate(k); out[k] = strings(o, k) }
+    return out
 }
 
 private fun parseWeight(o: JSONObject): WeightEntry {
@@ -286,7 +326,11 @@ fun parseData(text: String): AppData {
             optObjs(root, "waists").map { parseWaist(it) }.sortedBy { it.date }.toMutableList(),
             optObjs(root, "swaps").map { parseSwap(it) }.toMutableList(),
             root.optJSONArray("milestonesShown")?.let { a -> (0 until a.length()).map { a.getInt(it) } }
-                ?.toMutableList() ?: mutableListOf()
+                ?.toMutableList() ?: mutableListOf(),
+            identity = root.optString("identity", "").ifBlank { DEFAULT_IDENTITY },
+            habits = if (root.has("habits")) strings(root, "habits") else DEFAULT_HABITS.toMutableList(),
+            habitDone = parseHabitDone(root.optJSONObject("habitDone")),
+            devNotes = optObjs(root, "devNotes").map { parseDevNote(it) }.toMutableList()
         )
     } catch (e: ImportError) {
         throw e
@@ -413,6 +457,7 @@ fun merge(device: AppData, file: AppData, mode: MergeMode?): MergePlan {
     mergeList(device.weights, file.weights, { it.date }, { JSONObject().put("kg", it.kg) }, { it.lastModified }, mode, s)
     mergeList(device.cardio, file.cardio, { it.id }, { it.toJson() }, { it.lastModified }, mode, s)
     mergeList(device.waists, file.waists, { it.date }, { JSONObject().put("cm", it.cm) }, { it.lastModified }, mode, s)
+    mergeList(device.devNotes, file.devNotes, { it.id }, { it.toJson() }, { it.lastModified }, mode, s)
     if (mode != null) {
         file.cardioOptions.filter { it !in device.cardioOptions }.forEach { device.cardioOptions.add(it) }
         file.cardioDone.filter { it !in device.cardioDone }.forEach { device.cardioDone.add(it) }
@@ -421,6 +466,12 @@ fun merge(device: AppData, file: AppData, mode: MergeMode?): MergePlan {
         if (mode == MergeMode.FILE) { device.weekPlan.clear(); device.weekPlan.addAll(file.weekPlan) }
         file.swaps.filter { f -> device.swaps.none { it.key() == f.key() } }.forEach { device.swaps.add(it) }
         file.milestonesShown.filter { it !in device.milestonesShown }.forEach { device.milestonesShown.add(it) }
+        file.habits.filter { it !in device.habits }.forEach { device.habits.add(it) }
+        for ((day, l) in file.habitDone) {
+            val mine = device.habitDone.getOrPut(day) { mutableListOf() }
+            l.filter { it !in mine }.forEach { mine.add(it) }
+        }
+        if (mode == MergeMode.FILE) device.identity = file.identity
         device.sessions.sortBy { it.date }
         device.weights.sortBy { it.date }
         device.cardio.sortBy { it.date }
@@ -641,6 +692,54 @@ fun AppData.csvFiles(): List<Pair<String, String>> = listOf(
             cardioWithoutDetails().map { listOf(it, "Cardio", null, null, null) }).sortedBy { it[0] as String }),
     "waist.csv" to table("date,cm", waists.sortedBy { it.date }.map { listOf(it.date, fmtKg(it.cm)) })
 )
+
+// ---------- Phase 4: notes, overload hints, habits ----------
+
+private fun Session.order(): Comparator<Session> = compareByDescending<Session> { it.date }.thenByDescending { it.lastModified }
+
+/** Earlier workouts than `s` (other sessions up to its date), newest first. */
+fun AppData.sessionsBefore(s: Session): List<Session> =
+    sessions.filter { it !== s && it.date <= s.date }.sortedWith(s.order())
+
+/** The note left for this exercise the last time one was written. */
+fun AppData.lastExerciseNote(name: String, s: Session): String? =
+    sessionsBefore(s).firstNotNullOfOrNull { p -> p.exNotes.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.takeIf { it.isNotBlank() } }
+
+/** The workout note from the last session of the same program that has one. */
+fun AppData.lastWorkoutNote(s: Session): String? =
+    sessionsBefore(s).firstOrNull { it.programId == s.programId && it.note.isNotBlank() }?.note
+
+const val OVERLOAD_KG = 2.5
+
+/**
+ * Suggested weight if, last time, every planned set of this exercise was ticked at the top of the
+ * rep range; null otherwise.
+ */
+fun AppData.overloadHint(ex: Exercise, s: Session): Double? {
+    val prev = sessionsBefore(s).firstNotNullOfOrNull { p ->
+        p.sets.filter { it.exerciseName.equals(ex.name, ignoreCase = true) }.takeIf { l -> l.any { it.counts() } }
+    } ?: return null
+    val done = prev.filter { it.counts() }
+    if (done.size < ex.sets || done.any { (it.reps ?: 0) < ex.repMax }) return null
+    return done.maxOf { it.weight!! } + OVERLOAD_KG
+}
+
+fun AppData.habitsDoneOn(date: String): List<String> = habitDone[date]?.filter { it in habits } ?: emptyList()
+
+fun AppData.allHabitsDone(date: String): Boolean = habits.isNotEmpty() && habits.all { it in (habitDone[date] ?: emptyList<String>()) }
+
+fun AppData.setHabit(date: String, habit: String, on: Boolean) {
+    val l = habitDone.getOrPut(date) { mutableListOf() }
+    if (on) { if (habit !in l) l.add(habit) } else l.remove(habit)
+}
+
+/** Days in a row up to today (or up to yesterday, if today isn't done yet) where `ok` is true. */
+fun daysInARow(today: LocalDate, ok: (String) -> Boolean): Int {
+    var d = if (ok(today.toString())) today else today.minusDays(1)
+    var n = 0
+    while (ok(d.toString()) && n < 3650) { n++; d = d.minusDays(1) }
+    return n
+}
 
 // ---------- Workout helpers ----------
 

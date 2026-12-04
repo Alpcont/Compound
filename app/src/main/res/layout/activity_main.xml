@@ -5,6 +5,58 @@
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
+    <!-- Phase 4: rest timer bar, shown while resting between sets. -->
+    <LinearLayout
+        android:id="@+id/restBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/brand"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="16dp"
+        android:paddingTop="10dp"
+        android:paddingRight="8dp"
+        android:paddingBottom="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/restText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:textColor="@color/on_brand"
+            android:textSize="17sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/restMinus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:padding="8dp"
+            android:text="−15s"
+            android:textColor="@color/on_brand"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/restPlus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:padding="8dp"
+            android:text="+15s"
+            android:textColor="@color/on_brand"
+            android:textSize="15sp" />
+
+        <TextView
+            android:id="@+id/restSkip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:padding="8dp"
+            android:text="Skip"
+            android:textColor="@color/on_brand"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
     <ScrollView
         android:id="@+id/scroll"
         android:layout_width="match_parent"
