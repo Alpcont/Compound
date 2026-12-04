@@ -992,6 +992,13 @@ fun defaultData(): AppData = AppData(
 
 // ---------- Storage: one JSON file in the app's private folder ----------
 
+/** Reads the saved data without ever writing (for the widget). Null if there is none yet or it can't be read. */
+fun peekData(context: Context): AppData? = try {
+    File(context.filesDir, "data.json").takeIf { it.exists() }?.let { parseData(it.readText()) }
+} catch (e: Exception) {
+    null
+}
+
 class Store(context: Context) {
     private val app: Context = context.applicationContext
     private val dir: File = context.filesDir

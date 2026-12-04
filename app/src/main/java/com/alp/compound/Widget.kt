@@ -46,7 +46,7 @@ class CompoundWidget : AppWidgetProvider() {
         private fun views(ctx: Context): RemoteViews {
             val v = RemoteViews(ctx.packageName, R.layout.widget)
             try {
-                val d = Store(ctx).data
+                val d = peekData(ctx) ?: defaultData()
                 val today = LocalDate.now()
                 val ds = today.toString()
                 val di = d.dayInfo(today, today)
