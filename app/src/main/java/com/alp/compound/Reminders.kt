@@ -25,7 +25,9 @@ enum class Reminder(val key: String, val title: String, val hour: Int, val minut
     WEIGH("weigh", "Morning weigh-in", 7, 30, 11),
     TRAIN("train", "Workout / cardio day", 17, 0, 12),
     HABITS("habits", "Daily checkboxes", 21, 0, 13),
-    MISSED("missed", "3 planned days missed in a row", 10, 0, 14)
+    MISSED("missed", "3 planned days missed in a row", 10, 0, 14),
+    // 0.6: fires every day at its time but only says something on Sundays.
+    REVIEW("review", "Sunday review reminder", 20, 0, 15)
 }
 
 object Reminders {
@@ -140,6 +142,8 @@ object Reminders {
                 val left = data.habits.filter { it !in data.habitsDoneOn(ds) }
                 if (data.habits.isEmpty() || left.isEmpty()) null else "Still open today: ${left.joinToString(", ")}."
             }
+            Reminder.REVIEW -> if (today.dayOfWeek != java.time.DayOfWeek.SUNDAY) null
+                else "Your week is ready: workouts, PBs, weight and volume. Open Compound → Today → Your week."
             Reminder.MISSED -> {
                 val (n, first) = data.missedRun(today)
                 val p = prefs(ctx)
@@ -163,7 +167,7 @@ class ReminderReceiver : BroadcastReceiver() {
             "com.alp.compound.REMIND" -> {
                 val r = Reminder.values().firstOrNull { it.key == intent.getStringExtra("key") } ?: return
                 try {
-                    val title = if (r == Reminder.MISSED) "Never miss twice" else r.title
+                    val title = when (r) { Reminder.MISSED -> "Never miss twice"; Reminder.REVIEW -> "Your week"; else -> r.title }
                     Reminders.message(ctx, r)?.let { Reminders.notify(ctx, r.id, rest = false, title = title, text = it) }
                 } finally {
                     Reminders.schedule(ctx, r)

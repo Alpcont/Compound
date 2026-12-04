@@ -60,28 +60,30 @@ private const val REQ_PHOTO = 4
 private const val REQ_NOTIFY = 5
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var store: Store
-    private lateinit var content: LinearLayout
-    private lateinit var scroll: ScrollView
+    lateinit var store: Store
+    lateinit var content: LinearLayout
+    lateinit var scroll: ScrollView
     private lateinit var nav: BottomNavigationView
 
-    private var tab = 0
+    var tab = 0
     private var editingProgramId: String? = null
     private var chartRange = 1
     private var progressExercise: String? = null
 
-    // Bottom bar (max 5 items). Tab 5 = Data, opened from the Plan screen.
+    // Bottom bar (max 5 items). Tab 5 = Settings and tab 6 = Notes, opened from the icons at the top right
+    // of every main screen; `returnTab` is the tab they go back to.
+    var returnTab = 0
     private val navItems = listOf(
         Triple("Today", R.drawable.ic_nav_today, 0), Triple("Habits", R.drawable.ic_nav_habits, 1),
         Triple("Body", R.drawable.ic_nav_body, 2), Triple("Progress", R.drawable.ic_nav_progress, 3),
         Triple("Plan", R.drawable.ic_nav_plan, 4)
     )
     private val ranges = listOf("1W" to 7, "1M" to 30, "3M" to 90, "6M" to 180, "1Y" to 365, "All" to 0)
-    private val today: String get() = LocalDate.now().toString()
+    val today: String get() = LocalDate.now().toString()
     private val thumbs = HashMap<String, Bitmap>()
     private val worker = Executors.newSingleThreadExecutor()
     private val restHandler = Handler(Looper.getMainLooper())
-    private val d: AppData get() = store.data
+    val d: AppData get() = store.data
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -92,12 +94,13 @@ class MainActivity : AppCompatActivity() {
         nav = findViewById(R.id.nav)
         navItems.forEach { (title, icon, id) -> nav.menu.add(0, id, id, title).setIcon(icon) }
         nav.setOnItemSelectedListener { go(it.itemId); true }
-        nav.setOnItemReselectedListener { if (tab == 5 || editingProgramId != null) go(it.itemId) else scroll.smoothScrollTo(0, 0) }
+        nav.setOnItemReselectedListener { if (tab >= 5 || editingProgramId != null) go(it.itemId) else scroll.smoothScrollTo(0, 0) }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
                     editingProgramId != null -> { editingProgramId = null; render() }
-                    tab == 5 -> go(4)
+                    tab == 7 -> closeNote()
+                    tab >= 5 -> go(returnTab)
                     tab != 0 -> go(0)
                     else -> finish()
                 }
@@ -128,8 +131,8 @@ class MainActivity : AppCompatActivity() {
         outState.putInt("tab", tab)
     }
 
-    private fun render() {
-        nav.menu.findItem(if (tab == 5) 4 else tab)?.isChecked = true
+    fun render() {
+        nav.menu.findItem(if (tab >= 5) returnTab else tab)?.isChecked = true
         content.removeAllViews()
         when (tab) {
             0 -> renderToday()
@@ -137,17 +140,58 @@ class MainActivity : AppCompatActivity() {
             2 -> renderWeight()
             3 -> renderProgress()
             4 -> renderProgram()
-            else -> renderData()
+            5 -> renderSettings()
+            6 -> notesScreen.render()
+            else -> notesScreen.renderEditor()
         }
         checkMilestones()
     }
 
-    private fun go(t: Int) {
+    fun go(t: Int) {
+        if (t >= 5 && tab < 5) returnTab = tab
         tab = t
         editingProgramId = null
         hideKeyboard()
         render()
         scroll.scrollTo(0, 0)
+        // A gentle fade and slide when switching screens.
+        if (animOn()) {
+            content.alpha = 0f
+            content.translationY = dp(12).toFloat()
+            content.animate().alpha(1f).translationY(0f).setDuration(220)
+                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        }
+    }
+
+    // ---------------- 0.6: device settings and the icons at the top ----------------
+
+    val ui by lazy { getSharedPreferences("ui", MODE_PRIVATE) }
+
+    /** The Animations switch in Settings, and the phone's "Remove animations" setting. */
+    fun animOn(): Boolean = ui.getBoolean("animations", true) && android.animation.ValueAnimator.areAnimatorsEnabled()
+
+    val notesScreen by lazy { NotesScreen(this) }
+
+    fun openNotes() { if (tab != 6) go(6) }
+    fun closeNote() { notesScreen.closeEditor(); go(6) }
+    fun openSettings() { if (tab != 5) go(5) }
+
+    /** ⚙️ or 📝 at the top right; `dot` marks open developer notes. */
+    private fun topIcon(emoji: String, dot: Boolean, desc: String, onClick: () -> Unit): View {
+        val f = FrameLayout(this)
+        val t = TextView(this)
+        t.text = emoji
+        t.textSize = 22f
+        t.setPadding(dp(10), dp(8), dp(10), dp(8))
+        t.contentDescription = desc
+        f.addView(t)
+        if (dot) {
+            val v = View(this)
+            v.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFFE5533D.toInt()) }
+            f.addView(v, FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP or Gravity.END).apply { setMargins(0, dp(8), dp(6), 0) })
+        }
+        f.setOnClickListener { onClick() }
+        return f
     }
 
     // ---------------- Home ----------------
@@ -183,7 +227,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun notice(text: String) {
+    fun notice(text: String) {
         val cd = card(tonal = true)
         label(text, 14f, bold = true, parent = cd).setTextColor(c(R.color.on_brand_container))
     }
@@ -812,23 +856,7 @@ class MainActivity : AppCompatActivity() {
         val cd = card()
         label("Reminders", 17f, bold = true, parent = cd)
         label("Only sent when still needed.", 12f, secondary = true, parent = cd)
-        for (r in Reminder.values()) {
-            val rw = row(cd)
-            rw.setPadding(0, dp(6), 0, dp(6))
-            label(r.title, 15f, parent = rw).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
-            val time = String.format(Locale.US, "%02d:%02d", Reminders.hour(this, r), Reminders.minute(this, r))
-            rw.addView(small(time) {
-                TimePickerDialog(this, { _, h, m -> Reminders.set(this, r, Reminders.isOn(this, r), h, m); render() },
-                    Reminders.hour(this, r), Reminders.minute(this, r), true).show()
-            })
-            val sw = MaterialSwitch(this)
-            sw.isChecked = Reminders.isOn(this, r)
-            sw.setOnCheckedChangeListener { _, on ->
-                if (on) askNotificationPermission()
-                Reminders.set(this, r, on)
-            }
-            rw.addView(sw)
-        }
+        for (r in Reminder.values()) if (r != Reminder.REVIEW) reminderRow(cd, r)
         label("Not arriving? App info → Battery → Unrestricted.", 12f, secondary = true, parent = cd).setPadding(0, dp(8), 0, 0)
         cd.addView(button("Open app info", primary = false) {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
@@ -841,10 +869,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_NOTIFY && tab == 1) render()
+        if (requestCode == REQ_NOTIFY && (tab == 1 || tab == 5)) render()
     }
 
-    private fun touch(s: Session) {
+    fun touch(s: Session) {
         s.lastModified = nowMs()
         store.save()
     }
@@ -1259,15 +1287,6 @@ class MainActivity : AppCompatActivity() {
             cm.setPrimaryClip(ClipData.newPlainText("Compound programs", arr.toString(2)))
             toast("Copied. Paste it to Claude to review or improve.")
         }, full())
-
-        val dc = card()
-        val dr = row(dc)
-        val dt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        dr.addView(dt, LinearLayout.LayoutParams(0, WRAP, 1f))
-        label("Backup & data", 17f, bold = true, parent = dt)
-        label("Backup, import, CSV, developer notes", 13f, secondary = true, parent = dt)
-        label("›", 26f, parent = dr).setTextColor(c(R.color.brand))
-        dc.setOnClickListener { go(5) }
     }
 
     private fun pickPlanDay(i: Int, dayName: String) {
@@ -1382,14 +1401,35 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- Data ----------------
 
-    private fun renderData() {
-        content.addView(small("‹ Plan") { go(4) })
-        header("Backup & data")
+    private fun renderSettings() {
+        subHeader("Settings")
+
+        val tc = card()
+        label("Targets", 17f, bold = true, parent = tc)
+        listRow(tc, "Weight target", d.weightTarget?.let { "${fmtKg(it)} kg" } ?: "Not set", "For the body journey bar", accent = true) { editWeightTarget() }
+        listRow(tc, "Protein target", "${d.proteinTarget} g", "Per day, for the protein ring", accent = true) { editProteinTarget() }
+
+        val rc = card()
+        label("Sunday review", 17f, bold = true, parent = rc)
+        reminderRow(rc, Reminder.REVIEW)
+        label("A nudge on Sundays to look at your week.", 12f, secondary = true, parent = rc)
+
+        val wc = card()
+        label("Workout", 17f, bold = true, parent = wc)
+        switchRow(wc, "Reflection after a workout", "Two optional questions after Finish, saved as a Gym note", d.reflectionOn) {
+            d.reflectionOn = it; store.save()
+        }
+
+        val lc = card()
+        label("Look", 17f, bold = true, parent = lc)
+        switchRow(lc, "Animations", "Also off when the phone's \"Remove animations\" is on", ui.getBoolean("animations", true)) {
+            ui.edit().putBoolean("animations", it).apply()
+        }
 
         val cd = card()
         label("Backup", 17f, bold = true, parent = cd)
         label("On this device: ${d.weights.size} weight entries, ${d.sessions.size} workouts, ${d.cardio.size} cardio, " +
-            "${d.waists.size} waist, ${d.programs.size} programs.",
+            "${d.waists.size} waist, ${d.programs.size} programs, ${d.notes.size} notes.",
             14f, parent = cd)
         cd.addView(button("Save backup file") {
             val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -1412,16 +1452,8 @@ class MainActivity : AppCompatActivity() {
         cd.addView(button("Export CSV for analysis", primary = false) {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_CSV)
         }, full())
-        label("4 CSV files into a folder you pick. Photos are never exported.", 11f, secondary = true, parent = cd)
-
-        val nc = card()
-        label("Developer notes", 17f, bold = true, parent = nc)
-        label("Ideas and bugs for the app.", 12f, secondary = true, parent = nc)
-        nc.addView(button("Add note", primary = false) { editDevNote(null) }, full())
-        for (n in d.devNotes.sortedByDescending { it.date }) {
-            listRow(nc, n.text, "", n.date) { editDevNote(n) }
-        }
-        if (d.devNotes.isNotEmpty()) nc.addView(button("Export for Claude") { exportForClaude() }, full())
+        label("CSV files into a folder you pick. Progress photos and note photos stay on this device only: " +
+            "they are never in the backup or the CSV files.", 11f, secondary = true, parent = cd)
 
         val ic = card()
         label("Import", 17f, bold = true, parent = ic)
@@ -1450,42 +1482,65 @@ class MainActivity : AppCompatActivity() {
         label("Backup format: JSON, schemaVersion $SCHEMA_VERSION.", 12f, secondary = true).setPadding(0, dp(12), 0, 0)
     }
 
-    private fun editDevNote(n: DevNote?) {
-        val et = EditText(this)
-        et.setText(n?.text ?: "")
-        et.hint = "e.g. rest timer should beep louder"
-        et.setTextColor(c(R.color.text_primary))
-        et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        et.minLines = 3
-        et.gravity = Gravity.TOP or Gravity.START
+    /** Weight target for the journey bar; also opened by tapping the bar. */
+    fun editWeightTarget() {
+        val et = numberField(d.weightTarget?.let { fmtKg(it) } ?: "", "kg, e.g. 85", decimal = true)
         val b = MaterialAlertDialogBuilder(this)
-            .setTitle(if (n == null) "New developer note" else "Developer note")
+            .setTitle("Weight target")
             .setView(padded(et))
             .setPositiveButton("Save") { _, _ ->
-                val t = et.text.toString().trim()
-                when {
-                    t.isEmpty() -> toast("Empty, nothing saved")
-                    n == null -> d.devNotes.add(DevNote(newId(), today, t, nowMs()))
-                    else -> { n.text = t; n.lastModified = nowMs() }
-                }
-                store.save(); render()
+                val kg = parseNum(et.text.toString())
+                if (kg == null || kg < 20 || kg > 400) toast("Enter a weight between 20 and 400 kg")
+                else { d.weightTarget = kg; store.save(); render() }
             }
             .setNegativeButton("Cancel", null)
-        if (n != null) b.setNeutralButton("Delete") { _, _ -> d.devNotes.remove(n); store.save(); render() }
+        if (d.weightTarget != null) b.setNeutralButton("Clear") { _, _ -> d.weightTarget = null; store.save(); render() }
         b.show()
     }
 
-    private fun exportForClaude() {
-        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
-        val text = buildString {
-            append("Developer notes for my Android app Compound (repo Alpcont/compound), version $version, exported $today.\n")
-            append("Please help me turn these into changes, following CLAUDE.md in the repo.\n\n")
-            d.devNotes.sortedBy { it.date }.forEachIndexed { i, n -> append("${i + 1}. [${n.date}] ${n.text}\n") }
-            append("\nData on the device: ${d.sessions.size} workouts, ${d.weights.size} weigh-ins, ${d.cardio.size} cardio, ")
-            append("${d.programs.size} programs (${d.programs.joinToString(", ") { it.name }}).\n")
+    fun editProteinTarget() {
+        val et = numberField(d.proteinTarget.toString(), "grams", decimal = false)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Protein target (g per day)")
+            .setView(padded(et))
+            .setPositiveButton("Save") { _, _ ->
+                val g = et.text.toString().trim().toIntOrNull()
+                if (g == null || g !in 10..500) toast("Enter 10–500 g")
+                else { d.proteinTarget = g; store.save(); render() }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    fun switchRow(parent: ViewGroup, title: String, sub: String?, on: Boolean, onChange: (Boolean) -> Unit) {
+        val rw = row(parent)
+        rw.setPadding(0, dp(6), 0, dp(6))
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        rw.addView(left, LinearLayout.LayoutParams(0, WRAP, 1f))
+        label(title, 15f, parent = left)
+        if (sub != null) label(sub, 12f, secondary = true, parent = left)
+        val sw = MaterialSwitch(this)
+        sw.isChecked = on
+        sw.setOnCheckedChangeListener { _, v -> onChange(v) }
+        rw.addView(sw)
+    }
+
+    private fun reminderRow(parent: ViewGroup, r: Reminder) {
+        val rw = row(parent)
+        rw.setPadding(0, dp(6), 0, dp(6))
+        label(r.title, 15f, parent = rw).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+        val time = String.format(Locale.US, "%02d:%02d", Reminders.hour(this, r), Reminders.minute(this, r))
+        rw.addView(small(time) {
+            TimePickerDialog(this, { _, h, m -> Reminders.set(this, r, Reminders.isOn(this, r), h, m); render() },
+                Reminders.hour(this, r), Reminders.minute(this, r), true).show()
+        })
+        val sw = MaterialSwitch(this)
+        sw.isChecked = Reminders.isOn(this, r)
+        sw.setOnCheckedChangeListener { _, on ->
+            if (on) askNotificationPermission()
+            Reminders.set(this, r, on)
         }
-        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-        startActivity(Intent.createChooser(i, "Export for Claude"))
+        rw.addView(sw)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -1595,10 +1650,10 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- Small view helpers ----------------
 
-    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
-    private fun c(id: Int): Int = getColor(id)
+    fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    fun c(id: Int): Int = getColor(id)
 
-    private fun label(
+    fun label(
         s: String, size: Float = 15f, bold: Boolean = false, secondary: Boolean = false,
         parent: ViewGroup = content
     ): TextView {
@@ -1613,13 +1668,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Big screen title with an optional subtitle. */
-    private fun header(title: String, subtitle: String? = null) {
+    fun header(title: String, subtitle: String? = null) {
         if (subtitle != null) label(subtitle, 14f, secondary = true).setPadding(dp(4), dp(4), 0, 0)
+        val r = row(content)
+        label(title, 32f, bold = true, parent = r).apply {
+            setPadding(dp(4), 0, 0, dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+        }
+        r.addView(topIcon("📝", d.notes.any { it.developer && it.open }, "Notes") { openNotes() })
+        r.addView(topIcon("⚙️", false, "Settings") { openSettings() })
+    }
+
+    /** Title of a screen opened from the top icons, with a way back. */
+    fun subHeader(title: String, back: String = "‹ Back", onBack: () -> Unit = { go(returnTab) }) {
+        content.addView(small(back) { onBack() })
         label(title, 32f, bold = true).setPadding(dp(4), 0, 0, dp(4))
     }
 
     /** Small caps line above a card's main text. */
-    private fun overline(text: String, parent: ViewGroup, tonal: Boolean = true): TextView {
+    fun overline(text: String, parent: ViewGroup, tonal: Boolean = true): TextView {
         val t = label(text, 11f, bold = true, parent = parent)
         t.letterSpacing = 0.08f
         t.setTextColor(c(if (tonal && parent != content) R.color.brand else R.color.text_secondary))
@@ -1627,7 +1694,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Rounded card; `tonal` = tinted with the brand color, for the most important card on a screen. */
-    private fun card(tonal: Boolean = false): LinearLayout {
+    fun card(tonal: Boolean = false): LinearLayout {
         val l = LinearLayout(this)
         l.orientation = LinearLayout.VERTICAL
         l.setPadding(dp(20), dp(18), dp(20), dp(18))
@@ -1640,7 +1707,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** A row of small stat tiles: big value + caption. */
-    private fun tiles(parent: ViewGroup, items: List<Pair<String, String>>) {
+    fun tiles(parent: ViewGroup, items: List<Pair<String, String>>) {
         val r = LinearLayout(this)
         r.orientation = LinearLayout.HORIZONTAL
         parent.addView(r, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
@@ -1656,7 +1723,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** A tappable list row: title on the left, value on the right, optional small line under the title. */
-    private fun listRow(parent: ViewGroup, title: String, value: String, sub: String?, accent: Boolean = false, onClick: () -> Unit) {
+    fun listRow(parent: ViewGroup, title: String, value: String, sub: String?, accent: Boolean = false, onClick: () -> Unit) {
         val r = row(parent)
         r.setPadding(0, dp(10), 0, dp(10))
         val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1668,7 +1735,7 @@ class MainActivity : AppCompatActivity() {
         parent.addView(View(this).apply { setBackgroundColor(c(R.color.outline)) }, LinearLayout.LayoutParams(MATCH, 1))
     }
 
-    private fun row(parent: ViewGroup): LinearLayout {
+    fun row(parent: ViewGroup): LinearLayout {
         val r = LinearLayout(this)
         r.orientation = LinearLayout.HORIZONTAL
         r.gravity = Gravity.CENTER_VERTICAL
@@ -1676,10 +1743,10 @@ class MainActivity : AppCompatActivity() {
         return r
     }
 
-    private fun full(top: Int = 8) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(top) }
+    fun full(top: Int = 8) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(top) }
 
     /** Material 3 button: filled (primary) or tonal (secondary). */
-    private fun button(s: String, primary: Boolean = true, onClick: () -> Unit): Button {
+    fun button(s: String, primary: Boolean = true, onClick: () -> Unit): Button {
         val b = MaterialButton(this)
         b.text = s
         b.isAllCaps = false
@@ -1696,7 +1763,7 @@ class MainActivity : AppCompatActivity() {
         return b
     }
 
-    private fun small(s: String, onClick: () -> Unit): TextView {
+    fun small(s: String, onClick: () -> Unit): TextView {
         val t = TextView(this)
         t.text = s
         t.textSize = 15f
@@ -1707,7 +1774,7 @@ class MainActivity : AppCompatActivity() {
         return t
     }
 
-    private fun chip(s: String, onClick: () -> Unit): TextView {
+    fun chip(s: String, onClick: () -> Unit): TextView {
         val t = TextView(this)
         t.text = s
         t.textSize = 14f
@@ -1718,7 +1785,7 @@ class MainActivity : AppCompatActivity() {
         return t
     }
 
-    private fun styleChip(t: TextView, selected: Boolean) {
+    fun styleChip(t: TextView, selected: Boolean) {
         t.setTextColor(c(if (selected) R.color.on_brand else R.color.text_primary))
         t.background = GradientDrawable().apply {
             setColor(c(if (selected) R.color.brand else R.color.field))
@@ -1726,7 +1793,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun numberField(value: String, hint: String, decimal: Boolean): EditText {
+    fun numberField(value: String, hint: String, decimal: Boolean): EditText {
         val et = EditText(this)
         et.setText(value)
         et.hint = hint
@@ -1742,7 +1809,7 @@ class MainActivity : AppCompatActivity() {
         return et
     }
 
-    private fun EditText.afterChange(f: (String) -> Unit) {
+    fun EditText.afterChange(f: (String) -> Unit) {
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -1750,14 +1817,14 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun padded(v: View): View {
+    fun padded(v: View): View {
         val f = FrameLayout(this)
         f.setPadding(dp(24), dp(12), dp(24), 0)
         f.addView(v)
         return f
     }
 
-    private fun askText(title: String, initial: String, hint: String, multiLine: Boolean = false, onOk: (String) -> Unit) {
+    fun askText(title: String, initial: String, hint: String, multiLine: Boolean = false, onOk: (String) -> Unit) {
         val et = EditText(this)
         et.setText(initial)
         et.hint = hint
@@ -1778,19 +1845,19 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun alert(title: String, msg: String) {
+    fun alert(title: String, msg: String) {
         MaterialAlertDialogBuilder(this).setTitle(title).setMessage(msg).setPositiveButton("OK", null).show()
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
-    private fun hideKeyboard() {
+    fun hideKeyboard() {
         val v = currentFocus ?: return
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(v.windowToken, 0)
         v.clearFocus()
     }
 
-    private fun pretty(date: LocalDate): String = date.format(DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH))
+    fun pretty(date: LocalDate): String = date.format(DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH))
 
-    private fun signed(v: Double): String = String.format(Locale.US, "%+.1f", v).replace("-", "−")
+    fun signed(v: Double): String = String.format(Locale.US, "%+.1f", v).replace("-", "−")
 }

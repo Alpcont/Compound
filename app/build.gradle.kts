@@ -11,8 +11,8 @@ android {
         applicationId = "com.alp.compound"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.5.0"
+        versionCode = 9
+        versionName = "0.6.0"
     }
 
     // Fixed key so every new APK installs as an update over the previous one.
