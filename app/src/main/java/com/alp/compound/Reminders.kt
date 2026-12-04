@@ -109,9 +109,12 @@ object Reminders {
 
     fun restEnd(ctx: Context): Long = prefs(ctx).getLong("rest_end", 0L)
 
-    fun startRest(ctx: Context, seconds: Int) {
+    /** "Rest", "Warm-up" or "Stretching": the name on the timer bar and in the notification. */
+    fun restKind(ctx: Context): String = prefs(ctx).getString("rest_kind", "Rest") ?: "Rest"
+
+    fun startRest(ctx: Context, seconds: Int, kind: String = "Rest") {
         val end = System.currentTimeMillis() + seconds * 1000L
-        prefs(ctx).edit().putLong("rest_end", end).apply()
+        prefs(ctx).edit().putLong("rest_end", end).putString("rest_kind", kind).apply()
         setAlarm(ctx, end, pending(ctx, ACTION_REST, REST_ID, null))
     }
 
@@ -162,7 +165,9 @@ class ReminderReceiver : BroadcastReceiver() {
         when (intent.action) {
             "com.alp.compound.REST_DONE" -> {
                 Reminders.prefs(ctx).edit().putLong("rest_end", 0L).apply()
-                Reminders.notify(ctx, 1, rest = true, title = "Rest over", text = "Time for your next set.")
+                val kind = Reminders.restKind(ctx)
+                if (kind == "Rest") Reminders.notify(ctx, 1, rest = true, title = "Rest over", text = "Time for your next set.")
+                else Reminders.notify(ctx, 1, rest = true, title = "$kind done", text = "5 minutes are up. Tick it off and start your first set.")
             }
             "com.alp.compound.REMIND" -> {
                 val r = Reminder.values().firstOrNull { it.key == intent.getStringExtra("key") } ?: return

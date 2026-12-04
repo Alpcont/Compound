@@ -1025,3 +1025,59 @@ class Store(context: Context) {
         f.delete()
     }
 }
+
+// ---------- 0.6: muscles, volume, the session timer ----------
+
+val MUSCLES = listOf("chest" to "Chest", "back" to "Back", "shoulders" to "Shoulders", "arms" to "Arms", "legs" to "Legs", "core" to "Core")
+
+/** The muscle group for the icon: chosen in the exercise editor, or guessed from the name. */
+fun muscleOf(name: String, chosen: String = ""): String {
+    if (chosen.isNotBlank()) return chosen
+    val n = name.lowercase(Locale.ENGLISH)
+    fun has(vararg w: String) = w.any { it in n }
+    return when {
+        has("leg ", "leg press", "leg curl", "leg extension", "squat", "lunge", "calf", "glute", "hip ", "abduct", "adduct", "deadlift", "rdl", "hamstring", "quad", "step") -> "legs"
+        has("crunch", "knee raise", "leg raise", "plank", " ab", "ab ", "core", "sit-up", "situp", "oblique", "twist") -> "core"
+        has("rear delt", "lateral", "shoulder", "overhead", "military", "face pull", "shrug", "delt") -> "shoulders"
+        has("curl", "bicep", "tricep", "pushdown", "dip", "skull", "hammer") -> "arms"
+        has("chest", "bench", "incline", "decline", "fly", "pec", "push-up", "pushup") -> "chest"
+        has("row", "pulldown", "pull-up", "pullup", "chin", "lat ", "back", "pullover") -> "back"
+        else -> "chest"
+    }
+}
+
+fun muscleIcon(m: String): Int = when (m) {
+    "back" -> R.drawable.ic_m_back
+    "shoulders" -> R.drawable.ic_m_shoulders
+    "arms" -> R.drawable.ic_m_arms
+    "legs" -> R.drawable.ic_m_legs
+    "core" -> R.drawable.ic_m_core
+    else -> R.drawable.ic_m_chest
+}
+
+/** kg × reps of the ticked sets. */
+fun Session.volume(): Double = sets.filter { it.done }.sumOf { (it.weight ?: 0.0) * (it.reps ?: 0) }
+
+/** Minutes from the first tick to Finish (or to now, if still going); null without a start. */
+fun Session.minutes(now: Long = nowMs()): Int? {
+    if (startedAt <= 0) return null
+    val end = if (endedAt > startedAt) endedAt else if (finished) return null else now
+    return ((end - startedAt) / 60000).toInt()
+}
+
+fun fmtMinutes(m: Int): String = if (m < 60) "$m min" else "${m / 60} h ${m % 60} min"
+
+/** Total volume per complete week (Monday dates), from the week of the first workout to last week. */
+fun AppData.weeklyVolumes(today: LocalDate): List<Pair<LocalDate, Double>> {
+    val first = sessions.filter { it.volume() > 0 }.minOfOrNull { it.date } ?: return emptyList()
+    val out = mutableListOf<Pair<LocalDate, Double>>()
+    var m = mondayOf(LocalDate.parse(first))
+    val thisWeek = mondayOf(today)
+    while (m.isBefore(thisWeek)) {
+        val from = m.toString()
+        val to = m.plusDays(6).toString()
+        out.add(m to sessions.filter { it.date in from..to }.sumOf { it.volume() })
+        m = m.plusWeeks(1)
+    }
+    return out
+}

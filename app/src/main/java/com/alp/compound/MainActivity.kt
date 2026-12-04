@@ -112,6 +112,7 @@ class MainActivity : AppCompatActivity() {
             content.layoutParams = FrameLayout.LayoutParams(dp(720), WRAP, Gravity.CENTER_HORIZONTAL)
         }
         if (tab == 7) tab = 6
+        setupWorkBar()
         render()
         setupRestBar()
         Reminders.scheduleAll(this)
@@ -121,12 +122,14 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         tickRest()
+        if (workSession != null) tickClock()
     }
 
     override fun onPause() {
         super.onPause()
         if (tab == 7) notesScreen.saveEditor()
         restHandler.removeCallbacksAndMessages(null)
+        clock.removeCallbacksAndMessages(null)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -137,6 +140,7 @@ class MainActivity : AppCompatActivity() {
     fun render() {
         nav.menu.findItem(if (tab >= 5) returnTab else tab)?.isChecked = true
         content.removeAllViews()
+        hideWorkBar()
         when (tab) {
             0 -> renderToday()
             1 -> renderHabits()
@@ -148,6 +152,7 @@ class MainActivity : AppCompatActivity() {
             else -> notesScreen.renderEditor()
         }
         checkMilestones()
+        newBadges(quiet = false)
     }
 
     fun go(t: Int) {
@@ -219,7 +224,11 @@ class MainActivity : AppCompatActivity() {
         if (s != null) renderSession(s) else renderPlanned(info)
 
         renderPinnedNotes()
+        if (now.dayOfWeek == java.time.DayOfWeek.SUNDAY) renderWeekCard()
+        renderProtein()
         renderHabitChecks(compact = true)
+        renderJourney(compact = true)
+        renderCurve(mini = true)
         renderWeekSummary(week, now)
         renderHistory(now)
 
@@ -257,7 +266,7 @@ class MainActivity : AppCompatActivity() {
             DayKind.CARDIO -> {
                 val cd = card(tonal = true)
                 overline(if (info.shifted) "TODAY · MOVED FROM A MISSED DAY" else "TODAY'S CARDIO", cd)
-                label("Cardio", 26f, bold = true, parent = cd).setTextColor(c(R.color.on_brand_container))
+                label("🏃 Cardio", 26f, bold = true, parent = cd).setTextColor(c(R.color.on_brand_container))
                 label("${d.cardioOptions.joinToString(" · ")} · 20–30 min", 14f, parent = cd).setTextColor(c(R.color.on_brand_container))
                 if (info.status == DayStatus.DONE) {
                     label("Done ✓", 16f, bold = true, parent = cd).setTextColor(c(R.color.brand))
@@ -271,7 +280,7 @@ class MainActivity : AppCompatActivity() {
             else -> {
                 val cd = card(tonal = true)
                 overline("TODAY", cd)
-                label("Rest day", 26f, bold = true, parent = cd).setTextColor(c(R.color.on_brand_container))
+                label("😴 Rest day", 26f, bold = true, parent = cd).setTextColor(c(R.color.on_brand_container))
                 if (today in d.restDays) {
                     label("Your planned workout moved to the next day.", 14f, parent = cd)
                     cd.addView(button("Undo rest day", primary = false) { d.restDays.remove(today); store.save(); render() }, full())
@@ -306,7 +315,7 @@ class MainActivity : AppCompatActivity() {
         val cd = card(tonal = tonal)
         val ink = c(if (tonal) R.color.on_brand_container else R.color.text_primary)
         overline(caption, cd)
-        val title = label(initial.name, 26f, bold = true, parent = cd).apply { setTextColor(ink) }
+        val title = label("${programEmoji(initial.name, initial)} ${initial.name}", 26f, bold = true, parent = cd).apply { setTextColor(ink) }
         val sub = label("", 14f, parent = cd).apply { setTextColor(ink) }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, 0) }
         cd.addView(list)
@@ -316,7 +325,7 @@ class MainActivity : AppCompatActivity() {
             p.exercises.forEach { e ->
                 val r = row(list)
                 r.setPadding(0, dp(3), 0, dp(3))
-                label(e.name, 14f, parent = r).apply { setTextColor(ink); layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f) }
+                exerciseTitle(r, e.name, e.muscle, 14f, ink)
                 label("${e.sets}×${if (e.repMin == e.repMax) "${e.repMin}" else "${e.repMin}–${e.repMax}"}", 14f, bold = true, parent = r).setTextColor(ink)
             }
         }
@@ -333,7 +342,7 @@ class MainActivity : AppCompatActivity() {
         d.programs.forEach { p ->
             val v = chip(p.name) {
                 chosen = p
-                title.text = p.name
+                title.text = "${programEmoji(p.name, p)} ${p.name}"
                 showList(p)
                 styleChips()
             }
@@ -392,7 +401,7 @@ class MainActivity : AppCompatActivity() {
                 monday = monday.plusWeeks(1)
             }
         }
-        label("✓ done   ◐ partial   ✕ missed   – rest", 11f, secondary = true, parent = cd)
+        label("✓ done   ◐ partial   ✕ missed   😴 rest   💪 upper   🦵 lower   🏃 cardio", 11f, secondary = true, parent = cd)
             .setPadding(0, dp(8), 0, 0)
     }
 
@@ -430,9 +439,13 @@ class MainActivity : AppCompatActivity() {
             DayStatus.DONE -> "✓"
             DayStatus.PARTIAL -> "◐"
             DayStatus.MISSED -> "✕"
-            DayStatus.REST -> "–"
+            DayStatus.REST -> "😴"
             DayStatus.NONE -> " "
-            DayStatus.TODAY, DayStatus.UPCOMING -> if (di.kind == DayKind.CARDIO) "C" else shortName(di.label)
+            DayStatus.TODAY, DayStatus.UPCOMING -> when (di.kind) {
+                DayKind.CARDIO -> "🏃"
+                DayKind.WORKOUT -> programEmoji(di.label, d.programs.firstOrNull { it.id == di.programId })
+                else -> "😴"
+            }
         }
         val mark = label(markText, 12f, bold = true, parent = v)
         mark.setTextColor(when {
@@ -471,15 +484,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun canSwap(date: LocalDate, now: LocalDate) = !date.isBefore(now) && !logged(date)
 
-    private fun dayDialog(di: DayInfo, now: LocalDate) {
+    fun dayDialog(di: DayInfo, now: LocalDate) {
         val ds = di.date.toString()
         val lines = mutableListOf<String>()
         val s = di.session
         when {
             s != null -> {
                 val vol = s.sets.filter { it.done }.sumOf { (it.weight ?: 0.0) * (it.reps ?: 0) }
-                lines.add("${s.programName}: ${s.doneCount()} of ${s.sets.size} sets (${s.donePct()}%)")
+                lines.add("${programEmoji(s.programName, d.programs.firstOrNull { it.id == s.programId })} ${s.programName}: ${s.doneCount()} of ${s.sets.size} sets (${s.donePct()}%)")
                 lines.add("Volume: ${fmtNum(vol)} kg")
+                s.minutes()?.let { lines.add("Duration: ${fmtMinutes(it)}") }
+                val warm = listOfNotNull(if (s.warmup) "✓ Warm-up" else null, if (s.stretch) "✓ Stretching" else null)
+                if (warm.isNotEmpty()) lines.add(warm.joinToString("  "))
+                val pbs = d.newPbs(s)
+                if (pbs.isNotEmpty()) lines.add("🏆 " + pbs.joinToString("\n🏆 "))
                 lines.add(if (di.status == DayStatus.DONE) "Counts as done." else "Under $DONE_PCT% of the plan, so it counts as partial.")
             }
             di.kind == DayKind.CARDIO -> {
@@ -643,23 +661,43 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSession(s: Session) {
+        val program = d.programs.firstOrNull { it.id == s.programId }
         overline(if (s.finished) "FINISHED ✓" else "IN PROGRESS", content).setPadding(0, dp(16), 0, 0)
-        label(s.programName, 28f, bold = true)
-        val progress = label("", 14f, secondary = true)
-        fun updateProgress() {
-            val done = s.sets.count { it.done }
-            val pct = if (s.sets.isEmpty()) 0 else done * 100 / s.sets.size
-            progress.text = "$done of ${s.sets.size} sets · $pct%"
+        label("${programEmoji(s.programName, program)} ${s.programName}", 28f, bold = true)
+        val summary = label("", 14f, secondary = true)
+        fun updateProgress(animate: Boolean = true) {
+            summary.text = "${s.doneCount()} of ${s.sets.size} sets · ${s.donePct()}%" + (s.minutes()?.let { " · ${fmtMinutes(it)}" } ?: "")
+            showWorkBar(s, animate)
         }
-        updateProgress()
         d.lastWorkoutNote(s)?.let { noteLine("Last ${s.programName}: $it", content) }
 
-        val program = d.programs.firstOrNull { it.id == s.programId }
+        // Warm-up and stretching: tick lines before the first exercise (not counted as sets).
+        if ((program?.warmup ?: true) || s.warmup || s.stretch) {
+            val wc = card()
+            fun warmRow(text: String, timerName: String, get: () -> Boolean, set: (Boolean) -> Unit) {
+                val r = row(wc)
+                val cb = MaterialCheckBox(this)
+                cb.text = text
+                cb.textSize = 15f
+                cb.setTextColor(c(R.color.text_primary))
+                cb.isChecked = get()
+                cb.setOnCheckedChangeListener { _, on ->
+                    set(on)
+                    if (on) { markStart(s); bounce(cb); buzz() }
+                    touch(s); updateProgress()
+                }
+                r.addView(cb, LinearLayout.LayoutParams(0, WRAP, 1f))
+                if (!s.finished) r.addView(small("▶ 5:00") { startRest(300, timerName) })
+            }
+            warmRow("🔥 Warm-up · 5 min", "Warm-up", { s.warmup }, { s.warmup = it })
+            warmRow("🧘 Stretching · 5 min", "Stretching", { s.stretch }, { s.stretch = it })
+        }
+
         for ((exId, sets) in s.sets.groupBy { it.exerciseId }) {
             val ex = program?.exercises?.firstOrNull { it.id == exId }
             val name = sets[0].exerciseName
             val cd = card()
-            label(name, 17f, bold = true, parent = cd)
+            exerciseTitle(cd, name, ex?.muscle ?: d.programs.flatMap { it.exercises }.firstOrNull { it.name.equals(name, ignoreCase = true) }?.muscle ?: "", 17f)
             if (ex != null) label(ex.target(), 13f, secondary = true, parent = cd)
             // Gym notes linked to this exercise: permanent cues, every time it comes up.
             for (n in d.cuesFor(name)) {
@@ -672,6 +710,7 @@ class MainActivity : AppCompatActivity() {
                 cue.setOnClickListener { notesScreen.open(n) }
                 cd.addView(cue, full(6))
             }
+            if (!s.finished) plateauHint(cd, name)
             d.lastExerciseNote(name, s)?.let { noteLine("Last time: $it", cd) }
             val hint = ex?.let { d.overloadHint(it, s) }
             if (ex != null && hint != null && !s.finished && sets.none { (it.weight ?: 0.0) >= hint }) {
@@ -696,10 +735,10 @@ class MainActivity : AppCompatActivity() {
                 label("×", 15f, secondary = true, parent = r).setPadding(dp(8), 0, dp(8), 0)
                 val rp = numberField(set.reps?.toString() ?: "", "reps", decimal = false)
                 r.addView(rp, LinearLayout.LayoutParams(0, WRAP, 1f))
-                // "PB" shows when this ticked set beats the best est. 1RM or heaviest weight from earlier workouts.
-                val pb = label("PB", 12f, bold = true, parent = r)
-                pb.setTextColor(c(R.color.brand))
+                // "🏆 PB" shows when this ticked set beats the best est. 1RM or heaviest weight from earlier workouts.
+                val pb = label("🏆", 15f, bold = true, parent = r)
                 pb.setPadding(dp(6), 0, 0, 0)
+                pb.contentDescription = "Personal best"
                 fun refreshPb() { pb.visibility = if (set.isPb(rec)) View.VISIBLE else View.INVISIBLE }
                 refreshPb()
                 val cb = MaterialCheckBox(this)
@@ -708,7 +747,18 @@ class MainActivity : AppCompatActivity() {
                 w.afterChange { set.weight = parseNum(it); touch(s); refreshPb() }
                 rp.afterChange { set.reps = it.trim().toIntOrNull(); touch(s); refreshPb() }
                 cb.setOnCheckedChangeListener { _, on ->
-                    set.done = on; touch(s); updateProgress(); refreshPb()
+                    set.done = on
+                    if (on) markStart(s)
+                    touch(s); updateProgress(); refreshPb()
+                    if (on) {
+                        bounce(cb)
+                        buzz()
+                        if (set.isPb(rec) && animOn()) {
+                            pb.scaleX = 0f; pb.scaleY = 0f
+                            pb.animate().scaleX(1f).scaleY(1f).setDuration(380).setInterpolator(android.view.animation.OvershootInterpolator(3f)).start()
+                            ConfettiView.burst(r, content, 22, 0.8f)
+                        }
+                    }
                     if (on && !s.finished && restSec > 0) startRest(restSec)
                 }
             }
@@ -737,7 +787,7 @@ class MainActivity : AppCompatActivity() {
         actions.addView(wn, full(0))
         wn.afterChange { s.note = it.trim(); touch(s) }
         if (!s.finished) {
-            actions.addView(button("Finish workout") { confirmFinish(s) }, full())
+            actions.addView(button("Finish workout") { finishWorkout(s) }, full())
         } else {
             actions.addView(button("Reopen workout", primary = false) {
                 s.finished = false; touch(s); render()
@@ -751,6 +801,101 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("Cancel", null)
                 .show()
         }, full())
+        updateProgress(animate = false)
+    }
+
+    /** The session timer starts at the first tick (warm-up included); only the start time is stored. */
+    private fun markStart(s: Session) { if (s.startedAt <= 0L) s.startedAt = nowMs() }
+
+    /** A small bounce on a tick box. */
+    fun bounce(v: View) {
+        if (!animOn()) return
+        v.animate().cancel()
+        v.scaleX = 0.8f; v.scaleY = 0.8f
+        v.animate().scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(android.view.animation.OvershootInterpolator(4f)).start()
+    }
+
+    /** A short vibration. */
+    fun buzz() {
+        try {
+            val vib = getSystemService(android.os.Vibrator::class.java) ?: return
+            vib.vibrate(android.os.VibrationEffect.createOneShot(18, 120))
+        } catch (e: Exception) {}
+    }
+
+    /** Exercise name with its muscle-group icon. */
+    fun exerciseTitle(parent: ViewGroup, name: String, muscle: String, size: Float, color: Int? = null): TextView {
+        val r = row(parent)
+        val iv = ImageView(this)
+        iv.setImageResource(muscleIcon(muscleOf(name, muscle)))
+        iv.setColorFilter(color ?: c(R.color.brand))
+        iv.contentDescription = MUSCLES.firstOrNull { it.first == muscleOf(name, muscle) }?.second
+        r.addView(iv, LinearLayout.LayoutParams(dp(if (size >= 16f) 22 else 18), dp(if (size >= 16f) 22 else 18)).apply { marginEnd = dp(10) })
+        val t = label(name, size, bold = size >= 16f, parent = r)
+        t.layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+        color?.let { t.setTextColor(it) }
+        return t
+    }
+
+    // ---------------- Workout progress bar (stays at the top while scrolling) ----------------
+
+    private lateinit var workBar: LinearLayout
+    private lateinit var workText: TextView
+    private lateinit var workTime: TextView
+    private lateinit var workProg: com.google.android.material.progressindicator.LinearProgressIndicator
+    private var workSession: Session? = null
+    private val clock = Handler(Looper.getMainLooper())
+
+    private fun setupWorkBar() {
+        val root = findViewById<View>(R.id.restBar).parent as LinearLayout
+        workBar = LinearLayout(this)
+        workBar.orientation = LinearLayout.VERTICAL
+        workBar.setBackgroundColor(c(R.color.tab_bar))
+        workBar.setPadding(dp(20), dp(10), dp(20), dp(12))
+        workBar.visibility = View.GONE
+        val r = row(workBar)
+        workText = label("", 16f, bold = true, parent = r)
+        workText.typeface = Fonts.manrope(this, 800)
+        workText.layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+        workTime = label("", 15f, bold = true, parent = r)
+        workTime.typeface = Fonts.manrope(this, 700)
+        workProg = com.google.android.material.progressindicator.LinearProgressIndicator(this)
+        workProg.max = 1000
+        workProg.trackThickness = dp(10)
+        workProg.trackCornerRadius = dp(5)
+        workProg.trackColor = c(R.color.field)
+        workBar.addView(workProg, full(8))
+        root.addView(workBar, 1)
+    }
+
+    private fun showWorkBar(s: Session, animate: Boolean) {
+        if (tab != 0 || s.finished) { hideWorkBar(); return }
+        workSession = s
+        workBar.visibility = View.VISIBLE
+        val total = s.sets.size
+        val done = s.doneCount()
+        workText.text = "$done / $total sets"
+        val frac = if (total == 0) 0f else done.toFloat() / total
+        // The colour warms from green to amber as the bar fills.
+        workProg.setIndicatorColor(mixColor(c(R.color.brand), 0xFFF08A24.toInt(), frac * frac))
+        workProg.setProgressCompat((frac * 1000).toInt(), animate && animOn())
+        tickClock()
+    }
+
+    private fun hideWorkBar() {
+        workSession = null
+        if (::workBar.isInitialized) workBar.visibility = View.GONE
+        clock.removeCallbacksAndMessages(null)
+    }
+
+    private fun tickClock() {
+        clock.removeCallbacksAndMessages(null)
+        val s = workSession ?: return
+        if (s.startedAt <= 0) { workTime.text = "⏱ 0:00"; return }
+        val sec = ((nowMs() - s.startedAt) / 1000).coerceAtLeast(0)
+        workTime.text = if (sec >= 3600) String.format(Locale.US, "⏱ %d:%02d:%02d", sec / 3600, sec / 60 % 60, sec % 60)
+        else String.format(Locale.US, "⏱ %d:%02d", sec / 60, sec % 60)
+        clock.postDelayed({ tickClock() }, 1000)
     }
 
     private fun noteLine(text: String, parent: ViewGroup) {
@@ -765,15 +910,15 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.restMinus).setOnClickListener { adjustRest(-15) }
     }
 
-    private fun startRest(sec: Int) {
+    private fun startRest(sec: Int, kind: String = "Rest") {
         askNotificationPermission()
-        Reminders.startRest(this, sec)
+        Reminders.startRest(this, sec, kind)
         tickRest()
     }
 
     private fun adjustRest(by: Int) {
         val left = ((Reminders.restEnd(this) - System.currentTimeMillis()) / 1000).toInt() + by
-        if (left <= 0) stopRest() else { Reminders.startRest(this, left); tickRest() }
+        if (left <= 0) stopRest() else { Reminders.startRest(this, left, Reminders.restKind(this)); tickRest() }
     }
 
     private fun stopRest() {
@@ -788,7 +933,7 @@ class MainActivity : AppCompatActivity() {
         if (left <= 0) { bar.visibility = View.GONE; return }
         bar.visibility = View.VISIBLE
         val sec = ((left + 999) / 1000).toInt()
-        findViewById<TextView>(R.id.restText).text = String.format(Locale.US, "Rest  %d:%02d", sec / 60, sec % 60)
+        findViewById<TextView>(R.id.restText).text = String.format(Locale.US, "%s  %d:%02d", Reminders.restKind(this), sec / 60, sec % 60)
         restHandler.postDelayed({ tickRest() }, 250)
     }
 
@@ -839,6 +984,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderHabits() {
         header("Habits")
         val now = LocalDate.now()
+        renderAtomicCard()
 
         val ic = card(tonal = true)
         overline("WHO I'M BECOMING", ic)
@@ -851,15 +997,17 @@ class MainActivity : AppCompatActivity() {
 
         val sc = card()
         label("Streaks", 17f, bold = true, parent = sc)
-        val st = mutableListOf("${d.planStreak(now)}" to "training days", "${daysInARow(now) { d.weightOn(it) != null }}" to "weigh-ins")
-        if (d.habits.isNotEmpty()) st.add("${daysInARow(now) { d.allHabitsDone(it) }}" to "all boxes")
-        tiles(sc, st)
+        val nums = mutableListOf(d.planStreak(now) to "training days", daysInARow(now) { d.weightOn(it) != null } to "weigh-ins")
+        if (d.habits.isNotEmpty()) nums.add(daysInARow(now) { d.allHabitsDone(it) } to "all boxes")
+        val tv = tiles(sc, nums.map { "🔥 ${it.first}" to it.second })
+        nums.forEachIndexed { i, (n, cap) -> roll(tv[i], "streak_$cap", n.toDouble()) { "🔥 ${Math.round(it)}" } }
         val (missed, _) = d.missedRun(now)
         if (missed >= 2) label("$missed planned days missed in a row. Never miss twice — do something small today.", 14f, bold = true, parent = sc)
             .setTextColor(c(R.color.brand))
         label("In a row. Rest days don't break it.", 11f, secondary = true, parent = sc).setPadding(0, dp(6), 0, 0)
 
         renderHabitChecks(compact = false)
+        renderBadgeShelf()
 
         val lc = card()
         label("The 4 laws, applied", 17f, bold = true, parent = lc)
@@ -901,24 +1049,60 @@ class MainActivity : AppCompatActivity() {
         store.save()
     }
 
-    private fun confirmFinish(s: Session) {
+    private fun finishWorkout(s: Session) {
         hideKeyboard()
-        val done = s.sets.filter { it.done }
-        val pct = if (s.sets.isEmpty()) 0 else done.size * 100 / s.sets.size
-        val volume = done.sumOf { (it.weight ?: 0.0) * (it.reps ?: 0) }
-        var msg = "${done.size} of ${s.sets.size} sets done ($pct%)\nTotal volume: ${fmtNum(volume)} kg"
-        if (pct < 70) msg += "\n\nThat's under 70% of the plan, so it will count as a partial session."
-        val pbs = d.newPbs(s)
-        if (pbs.isNotEmpty()) msg += "\n\nNew PBs 🎉\n" + pbs.joinToString("\n") { "• $it" }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Finish ${s.programName}?")
-            .setMessage(msg)
-            .setPositiveButton("Finish") { _, _ ->
-                s.finished = true; touch(s); stopRest(); render()
-                if (d.reflectionOn) notesScreen.reflect(s)
+        if (s.doneCount() == 0) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Nothing ticked yet")
+                .setMessage("Finish ${s.programName} anyway? It won't count as a workout.")
+                .setPositiveButton("Finish") { _, _ -> celebrate(s) }
+                .setNegativeButton("Keep going", null)
+                .show()
+        } else celebrate(s)
+    }
+
+    /** Finish: a full-screen celebration, then the optional reflection. */
+    private fun celebrate(s: Session) {
+        s.finished = true
+        if (s.startedAt > 0) s.endedAt = nowMs()
+        touch(s)
+        stopRest()
+        val earned = newBadges(quiet = true)
+        render()
+        val program = d.programs.firstOrNull { it.id == s.programId }
+        fullScreen("Keep compounding", onClose = {
+            if (d.reflectionOn && s.doneCount() > 0) notesScreen.reflect(s)
+        }) { body, dlg ->
+            val e = label(programEmoji(s.programName, program), 64f, parent = body)
+            e.gravity = Gravity.CENTER
+            e.setPadding(0, dp(24), 0, 0)
+            label("Workout done!", 32f, bold = true, parent = body).gravity = Gravity.CENTER
+            label("${s.programName} · ${pretty(LocalDate.parse(s.date))}", 15f, secondary = true, parent = body).gravity = Gravity.CENTER
+            val done = s.sets.filter { it.done }
+            val vt = tiles(body, listOf((s.minutes()?.let { fmtMinutes(it) } ?: "—") to "duration", "0" to "kg lifted",
+                "${done.size}/${s.sets.size}" to "sets"))
+            roll(vt[1], null, s.volume(), from = 0.0) { fmtNum(Math.round(it).toDouble()) }
+            val extras = listOfNotNull(if (s.warmup) "✓ Warm-up" else null, if (s.stretch) "✓ Stretching" else null)
+            if (extras.isNotEmpty()) label(extras.joinToString("   "), 14f, secondary = true, parent = body).setPadding(dp(4), dp(10), 0, 0)
+            if (s.donePct() < DONE_PCT && done.isNotEmpty()) label("Under $DONE_PCT% of the plan, so it counts as partial. Showing up still counts.", 14f, parent = body)
+                .setPadding(dp(4), dp(10), 0, 0)
+            val pbs = d.newPbs(s)
+            if (pbs.isNotEmpty()) {
+                val pc = card(tonal = true, parent = body)
+                label("🏆 New PBs", 18f, bold = true, parent = pc).setTextColor(c(R.color.on_brand_container))
+                pbs.forEach { label("• $it", 14f, parent = pc).apply { setTextColor(c(R.color.on_brand_container)); setPadding(0, dp(4), 0, 0) } }
             }
-            .setNegativeButton("Keep going", null)
-            .show()
+            val sc = card(parent = body)
+            val streak = d.planStreak(LocalDate.now())
+            label("🔥 $streak training day${if (streak == 1) "" else "s"} in a row", 18f, bold = true, parent = sc)
+            label("Rest days don't break it. Small gains, repeated.", 13f, secondary = true, parent = sc)
+            if (earned.isNotEmpty()) {
+                val bc = card(parent = body)
+                label("Badges earned", 18f, bold = true, parent = bc)
+                earned.forEach { b -> label("${b.emoji}  ${b.title}", 15f, parent = bc).setPadding(0, dp(6), 0, 0) }
+            }
+            if (animOn()) body.post { ConfettiView.burst(e, body, 60, 1.6f) }
+        }
     }
 
     // ---------------- Weight ----------------
@@ -942,6 +1126,7 @@ class MainActivity : AppCompatActivity() {
 
         val ws = d.weights.sortedBy { it.date }
         if (ws.isEmpty()) { renderWaist(); renderPhotos(); return }
+        renderJourney(compact = false)
         val lastDate = LocalDate.parse(ws.last().date)
         val firstDate = LocalDate.parse(ws.first().date)
         val avgNow = d.avg7(lastDate) ?: ws.last().kg
@@ -949,7 +1134,7 @@ class MainActivity : AppCompatActivity() {
         val sc = card()
         overline("7-DAY AVERAGE", sc, tonal = false)
         val big = row(sc)
-        label(fmtKg(avgNow), 40f, bold = true, parent = big)
+        roll(label(fmtKg(avgNow), 40f, bold = true, parent = big), "avg", avgNow) { fmtKg(it) }
         label(" kg", 18f, secondary = true, parent = big)
         d.weeklyRatePct()?.let { label("${signed(it)}% per week", 14f, bold = true, parent = sc).setTextColor(c(R.color.brand)) }
         val ch = mutableListOf<Pair<String, String>>()
@@ -1174,6 +1359,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderProgress() {
         header("Progress")
+        renderCurve(mini = false)
+        val rv = card()
+        val rh = row(rv)
+        label("Weekly review", 17f, bold = true, parent = rh).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+        rh.addView(small("Last week ›") { showReview(lastFinishedWeek()) })
+        label("Workouts, cardio, PBs, weight and volume of your last full week.", 13f, secondary = true, parent = rv)
+        renderRecentWorkouts()
 
         val names = d.loggedExercises()
         val oc = card()
@@ -1269,7 +1461,7 @@ class MainActivity : AppCompatActivity() {
         d.programs.forEachIndexed { i, p ->
             val cd = card()
             val head = row(cd)
-            label(p.name, 18f, bold = true, parent = head).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+            label("${programEmoji(p.name, p)} ${p.name}", 18f, bold = true, parent = head).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
             if (i > 0) head.addView(small("↑") { move(d.programs, i, -1); store.save(); render() })
             if (i < d.programs.size - 1) head.addView(small("↓") { move(d.programs, i, 1); store.save(); render() })
             head.addView(small("Edit") { editingProgramId = p.id; render(); scroll.scrollTo(0, 0) })
@@ -1334,17 +1526,31 @@ class MainActivity : AppCompatActivity() {
     private fun renderProgramEditor(p: Program) {
         label("Editing", 13f, secondary = true)
         val head = row(content)
-        label(p.name, 26f, bold = true, parent = head).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+        label("${programEmoji(p.name, p)} ${p.name}", 26f, bold = true, parent = head).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
         head.addView(small("Rename") {
             askText("Rename program", p.name, "Name") { name ->
                 if (name.isNotBlank()) { p.name = name.trim(); changed(p) }
             }
         })
 
+        val oc = card()
+        label("Emoji", 13f, secondary = true, parent = oc)
+        val er = LinearLayout(this)
+        oc.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(er) }, full(6))
+        val auto = programEmoji(p.name, null)
+        (listOf("" to "Auto $auto") + listOf("💪", "🦵", "🏋️", "🔥", "⚡", "🏃", "🧘", "🎯", "🍑", "🦾").map { it to it }).forEach { (v, t) ->
+            val ch = chip(t) { p.emoji = v; changed(p) }
+            styleChip(ch, p.emoji == v)
+            er.addView(ch)
+        }
+        switchRow(oc, "Warm-up and stretching", "Two tick lines with 5-minute timers at the top of each workout", p.warmup) {
+            p.warmup = it; p.lastModified = nowMs(); store.save()
+        }
+
         p.exercises.forEachIndexed { i, e ->
             val cd = card()
             val r = row(cd)
-            label(e.name, 16f, bold = true, parent = r).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+            exerciseTitle(r, e.name, e.muscle, 16f)
             if (i > 0) r.addView(small("↑") { move(p.exercises, i, -1); changed(p) })
             if (i < p.exercises.size - 1) r.addView(small("↓") { move(p.exercises, i, 1); changed(p) })
             r.addView(small("✕") {
@@ -1398,6 +1604,18 @@ class MainActivity : AppCompatActivity() {
         val max = field("Max reps", (e?.repMax ?: 12).toString(), true)
         val rest = field("Rest (seconds)", (e?.restSec ?: 90).toString(), true)
         val note = field("Note (optional, e.g. per leg)", e?.note ?: "", false)
+        // Muscle group for the icon: Auto guesses it from the name.
+        label("Muscle group (icon)", 12f, secondary = true, parent = box).setPadding(0, dp(12), 0, dp(4))
+        var muscle = e?.muscle ?: ""
+        val mr = LinearLayout(this)
+        box.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(mr) })
+        val mViews = mutableListOf<TextView>()
+        val mKeys = listOf("") + MUSCLES.map { it.first }
+        fun styleM() = mViews.forEachIndexed { i, v -> styleChip(v, mKeys[i] == muscle) }
+        (listOf("Auto") + MUSCLES.map { it.second }).forEachIndexed { i, t ->
+            mViews.add(chip(t) { muscle = mKeys[i]; styleM() }.also { mr.addView(it) })
+        }
+        styleM()
         val sv = ScrollView(this).apply { addView(box) }
 
         MaterialAlertDialogBuilder(this)
@@ -1416,8 +1634,8 @@ class MainActivity : AppCompatActivity() {
                     r == null || r !in 0..900 -> toast("Rest must be 0–900 seconds, nothing saved")
                     else -> {
                         val nt = note.text.toString().trim()
-                        if (e == null) p.exercises.add(Exercise(newId(), n, s, lo, hi, r, nt))
-                        else { e.name = n; e.sets = s; e.repMin = lo; e.repMax = hi; e.restSec = r; e.note = nt }
+                        if (e == null) p.exercises.add(Exercise(newId(), n, s, lo, hi, r, nt, muscle))
+                        else { e.name = n; e.sets = s; e.repMin = lo; e.repMax = hi; e.restSec = r; e.note = nt; e.muscle = muscle }
                         changed(p)
                     }
                 }
@@ -1689,7 +1907,8 @@ class MainActivity : AppCompatActivity() {
         t.text = s
         t.textSize = size
         t.setTextColor(c(if (secondary) R.color.text_secondary else R.color.text_primary))
-        if (bold) t.typeface = Typeface.create(if (size >= 20f) "sans-serif" else "sans-serif-medium", if (size >= 20f) Typeface.BOLD else Typeface.NORMAL)
+        if (bold) t.typeface = if (size >= 17f) Fonts.manrope(this, if (size >= 24f) 800 else 700)
+            else Typeface.create("sans-serif-medium", Typeface.NORMAL)
         if (size >= 24f) t.letterSpacing = -0.01f
         parent.addView(t)
         return t
@@ -1735,7 +1954,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** A row of small stat tiles: big value + caption. */
-    fun tiles(parent: ViewGroup, items: List<Pair<String, String>>) {
+    fun tiles(parent: ViewGroup, items: List<Pair<String, String>>): List<TextView> {
+        val values = mutableListOf<TextView>()
         val r = LinearLayout(this)
         r.orientation = LinearLayout.HORIZONTAL
         parent.addView(r, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
@@ -1744,10 +1964,34 @@ class MainActivity : AppCompatActivity() {
             tl.orientation = LinearLayout.VERTICAL
             tl.setPadding(dp(12), dp(10), dp(12), dp(10))
             tl.background = GradientDrawable().apply { setColor(c(R.color.field)); cornerRadius = dp(16).toFloat() }
-            label(value, 20f, bold = true, parent = tl).maxLines = 1
+            values.add(label(value, 20f, bold = true, parent = tl).apply { maxLines = 1 })
             label(caption, 12f, secondary = true, parent = tl).maxLines = 1
             r.addView(tl, LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (i > 0) marginStart = dp(8) })
         }
+        return values
+    }
+
+    private val shownNumbers = HashMap<String, Double>()
+
+    /** Rolling numbers: counts from the last value shown under `key` (or `from`) to `value`. */
+    fun roll(tv: TextView, key: String?, value: Double, from: Double? = null, fmt: (Double) -> String) {
+        val start = from ?: key?.let { shownNumbers[it] }
+        key?.let { shownNumbers[it] = value }
+        if (start == null || start == value || !animOn()) { tv.text = fmt(value); return }
+        tv.text = fmt(start)
+        android.animation.ValueAnimator.ofFloat(start.toFloat(), value.toFloat()).apply {
+            duration = 800
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener { tv.text = fmt((it.animatedValue as Float).toDouble()) }
+            start()
+        }
+    }
+
+    /** True the first time a value is shown or when it changed since (for one-off animations). */
+    fun changed(key: String, value: Double): Boolean {
+        val old = shownNumbers[key]
+        shownNumbers[key] = value
+        return old != null && old != value
     }
 
     /** A tappable list row: title on the left, value on the right, optional small line under the title. */

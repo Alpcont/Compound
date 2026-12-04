@@ -8,7 +8,7 @@ import android.widget.ScrollView
 // 0.6: full-screen moments (What's new, finish celebration, weekly review, badges).
 
 /** A full-screen page over the app with one button at the bottom that closes it. */
-fun MainActivity.fullScreen(button: String, onClose: () -> Unit = {}, build: (LinearLayout, Dialog) -> Unit): Dialog {
+fun MainActivity.fullScreen(buttonText: String, onClose: () -> Unit = {}, build: (LinearLayout, Dialog) -> Unit): Dialog {
     val dlg = Dialog(this, R.style.AppTheme)
     val root = LinearLayout(this)
     root.orientation = LinearLayout.VERTICAL
@@ -26,7 +26,7 @@ fun MainActivity.fullScreen(button: String, onClose: () -> Unit = {}, build: (Li
     root.addView(sv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
     val bar = LinearLayout(this)
     bar.setPadding(dp(20), dp(8), dp(20), dp(16))
-    bar.addView(button(button) { dlg.dismiss() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    bar.addView(button(buttonText) { dlg.dismiss() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     root.addView(bar)
     dlg.setContentView(root)
     dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
