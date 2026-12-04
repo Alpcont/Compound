@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#F5F2EC</color>
+    <color name="bg">#F4F7F4</color>
     <color name="surface">#FFFFFF</color>
-    <color name="text_primary">#23302B</color>
-    <color name="text_secondary">#6B756F</color>
-    <color name="brand">#2F8364</color>
+    <color name="text_primary">#191F1C</color>
+    <color name="text_secondary">#5E6863</color>
+    <color name="brand">#2E7D5B</color>
     <color name="on_brand">#FFFFFF</color>
-    <color name="tab_bar">#EBE6DD</color>
+    <color name="tab_bar">#E9F0EB</color>
+    <color name="brand_container">#D2EEDD</color>
+    <color name="on_brand_container">#0B3322</color>
+    <color name="outline">#D3DBD6</color>
+    <color name="field">#EDF2EE</color>
 </resources>

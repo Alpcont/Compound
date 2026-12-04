@@ -14,7 +14,8 @@ imports everything as one JSON file for backups, moving data to my tablet, or se
 - Make a backup now and then from the **Data** tab (Save backup file). Data lives only on the device.
 - To see your data on the tablet: Save backup file (or Share → Quick Share) on the phone, then **Import** on the tablet.
 
-## What's in this version (Phases 1–4)
+## What's in this version (Phases 1–4, new Material 3 look)
+- **Look:** Material 3 design with a bottom bar (Today, Habits, Body, Progress, Plan), big screen titles, stat tiles and less text. Light and dark mode. Backup & data is on the Plan tab.
 - **Home:** calendar (week strip, or month view) showing each day's plan and status: done (70%+ of sets), partial, missed, rest. Today's workout comes from the weekly plan; missed workouts shift forward, filling rest days first. Tap a day to make it a rest day or **swap it with another day** this week (today or later, nothing logged yet; undo any time). Weekly counter (gym and cardio), "never miss twice" and 4-days-in-a-row warnings, consistency % and a weekly history chart.
 - **Workout:** one row per set with kg, reps and a tick box (filled in from last time). A **PB** mark appears on a ticked set that beats your best estimated 1RM or heaviest weight for that exercise; Finish lists the new PBs (old → new).
 - **Habits (Phase 4):** your identity line ("I'm someone who never misses twice"), streaks (planned training days not missed, weigh-ins, all checkboxes ticked), daily checkboxes (protein, steps, water, sleep — editable; also on Home), the 4 laws of Atomic Habits applied to this plan, and reminder settings.

@@ -1,8 +1,6 @@
 package com.alp.compound
 
 import android.Manifest
-import android.app.Activity
-import android.app.AlertDialog
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.ClipData
@@ -29,14 +27,20 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
-import android.widget.CheckBox
+import android.content.res.ColorStateList
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -55,18 +59,23 @@ private const val REQ_CSV = 3
 private const val REQ_PHOTO = 4
 private const val REQ_NOTIFY = 5
 
-class MainActivity : Activity() {
+class MainActivity : AppCompatActivity() {
     private lateinit var store: Store
     private lateinit var content: LinearLayout
     private lateinit var scroll: ScrollView
-    private lateinit var tabBar: LinearLayout
+    private lateinit var nav: BottomNavigationView
 
     private var tab = 0
     private var editingProgramId: String? = null
     private var chartRange = 1
     private var progressExercise: String? = null
 
-    private val tabNames = listOf("Home", "Habits", "Weight", "Progress", "Program", "Data")
+    // Bottom bar (max 5 items). Tab 5 = Data, opened from the Plan screen.
+    private val navItems = listOf(
+        Triple("Today", R.drawable.ic_nav_today, 0), Triple("Habits", R.drawable.ic_nav_habits, 1),
+        Triple("Body", R.drawable.ic_nav_body, 2), Triple("Progress", R.drawable.ic_nav_progress, 3),
+        Triple("Plan", R.drawable.ic_nav_plan, 4)
+    )
     private val ranges = listOf("1W" to 7, "1M" to 30, "3M" to 90, "6M" to 180, "1Y" to 365, "All" to 0)
     private val today: String get() = LocalDate.now().toString()
     private val thumbs = HashMap<String, Bitmap>()
@@ -80,7 +89,20 @@ class MainActivity : Activity() {
         store = Store(this)
         content = findViewById(R.id.content)
         scroll = findViewById(R.id.scroll)
-        tabBar = findViewById(R.id.tabs)
+        nav = findViewById(R.id.nav)
+        navItems.forEach { (title, icon, id) -> nav.menu.add(0, id, id, title).setIcon(icon) }
+        nav.setOnItemSelectedListener { go(it.itemId); true }
+        nav.setOnItemReselectedListener { if (tab == 5 || editingProgramId != null) go(it.itemId) else scroll.smoothScrollTo(0, 0) }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    editingProgramId != null -> { editingProgramId = null; render() }
+                    tab == 5 -> go(4)
+                    tab != 0 -> go(0)
+                    else -> finish()
+                }
+            }
+        })
         tab = savedInstanceState?.getInt("tab") ?: 0
         // Tablet / landscape: keep the content a readable width, centered.
         if (resources.configuration.screenWidthDp > 760) {
@@ -107,7 +129,7 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        buildTabs()
+        nav.menu.findItem(if (tab == 5) 4 else tab)?.isChecked = true
         content.removeAllViews()
         when (tab) {
             0 -> renderToday()
@@ -128,27 +150,11 @@ class MainActivity : Activity() {
         scroll.scrollTo(0, 0)
     }
 
-    private fun buildTabs() {
-        tabBar.removeAllViews()
-        tabNames.forEachIndexed { i, name ->
-            val t = TextView(this)
-            t.text = name
-            t.gravity = Gravity.CENTER
-            t.textSize = 13f
-            t.maxLines = 1
-            t.setPadding(0, dp(14), 0, dp(14))
-            t.setTextColor(c(if (i == tab) R.color.brand else R.color.text_secondary))
-            if (i == tab) t.setTypeface(t.typeface, Typeface.BOLD)
-            t.setOnClickListener { go(i) }
-            tabBar.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
-        }
-    }
-
     // ---------------- Home ----------------
 
     private fun renderToday() {
         val now = LocalDate.now()
-        label(now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.ENGLISH)), 14f, secondary = true)
+        header("Today", now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM", Locale.ENGLISH)))
         val week = d.week(mondayOf(now), now)
         renderCalendar(week, now)
 
@@ -159,7 +165,7 @@ class MainActivity : Activity() {
         }
         val (run, current) = longestRun(week, now)
         if (run >= 4 && current) {
-            notice("$run workout days in a row this week. Recovery matters in a calorie deficit — tap a day to make it a rest day if you need one.")
+            notice("$run workout days in a row. Recovery matters in a deficit — tap a day to make it a rest day.")
         }
 
         val s = d.sessionOn(today)
@@ -171,31 +177,31 @@ class MainActivity : Activity() {
 
         if (d.weightOn(today) == null) {
             val cd = card()
-            label("Weight not logged today", 15f, bold = true, parent = cd)
-            cd.addView(button("Log today's weight", primary = false) { go(2) }, full())
+            val r = row(cd)
+            label("⚖️  Weight not logged yet", 15f, bold = true, parent = r).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+            r.addView(button("Log", primary = false) { go(2) })
         }
     }
 
     private fun notice(text: String) {
-        val cd = card()
-        (cd.background as GradientDrawable).setStroke(dp(2), c(R.color.brand))
-        label(text, 14f, bold = true, parent = cd)
+        val cd = card(tonal = true)
+        label(text, 14f, bold = true, parent = cd).setTextColor(c(R.color.on_brand_container))
     }
 
     private fun renderPlanned(info: DayInfo) {
         when (info.kind) {
             DayKind.WORKOUT -> {
                 val p = d.programs.firstOrNull { it.id == info.programId } ?: return
-                val caption = if (info.shifted) "Today's workout (moved from a missed day)" else "Today's workout"
+                val caption = if (info.shifted) "TODAY · MOVED FROM A MISSED DAY" else "TODAY'S WORKOUT"
                 renderStart(p, caption) { cd ->
                     cd.addView(button("Rest today instead", primary = false) { makeRestToday() }, full())
                 }
             }
             DayKind.CARDIO -> {
-                val cd = card()
-                label(if (info.shifted) "Today's cardio (moved from a missed day)" else "Today's cardio", 13f, secondary = true, parent = cd)
-                label("Cardio", 22f, bold = true, parent = cd)
-                label("${d.cardioOptions.joinToString(", ")} · 20–30 min, moderate pace", 14f, parent = cd)
+                val cd = card(tonal = true)
+                overline(if (info.shifted) "TODAY · MOVED FROM A MISSED DAY" else "TODAY'S CARDIO", cd)
+                label("Cardio", 26f, bold = true, parent = cd).setTextColor(c(R.color.on_brand_container))
+                label("${d.cardioOptions.joinToString(" · ")} · 20–30 min", 14f, parent = cd).setTextColor(c(R.color.on_brand_container))
                 if (info.status == DayStatus.DONE) {
                     label("Done ✓", 16f, bold = true, parent = cd).setTextColor(c(R.color.brand))
                     d.cardioOn(today).forEach { label(it.text(), 14f, parent = cd) }
@@ -206,13 +212,14 @@ class MainActivity : Activity() {
                 }
             }
             else -> {
-                label("Rest day", 26f, bold = true)
-                val cd = card()
+                val cd = card(tonal = true)
+                overline("TODAY", cd)
+                label("Rest day", 26f, bold = true, parent = cd).setTextColor(c(R.color.on_brand_container))
                 if (today in d.restDays) {
-                    label("You made today a rest day. The planned workout moved to the next day.", 14f, parent = cd)
+                    label("Your planned workout moved to the next day.", 14f, parent = cd)
                     cd.addView(button("Undo rest day", primary = false) { d.restDays.remove(today); store.save(); render() }, full())
                 } else {
-                    label("Recovery is part of the plan. A walk still helps.", 14f, parent = cd)
+                    label("Recovery is part of the plan. A walk still helps.", 14f, parent = cd).setTextColor(c(R.color.on_brand_container))
                 }
                 if (today !in d.cardioDone) {
                     cd.addView(button("I did cardio today", primary = false) { cardioDialog(today) }, full())
@@ -220,13 +227,13 @@ class MainActivity : Activity() {
                     d.cardioOn(today).forEach { label("Cardio done ✓ " + it.text(), 14f, parent = cd) }
                 }
                 val p = d.nextProgram() ?: return
-                renderStart(p, "Train anyway?") {}
+                renderStart(p, "TRAIN ANYWAY?", tonal = false) {}
             }
         }
     }
 
     private fun makeRestToday() {
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle("Rest today?")
             .setMessage("Today's plan moves to the next day. A rest day you choose isn't counted as missed.")
             .setPositiveButton("Rest today") { _, _ ->
@@ -237,20 +244,28 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun renderStart(initial: Program, caption: String, extra: (LinearLayout) -> Unit) {
+    private fun renderStart(initial: Program, caption: String, tonal: Boolean = true, extra: (LinearLayout) -> Unit) {
         var chosen: Program = initial
-        val cd = card()
-        label(caption, 13f, secondary = true, parent = cd)
-        val title = label(initial.name, 22f, bold = true, parent = cd)
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val cd = card(tonal = tonal)
+        val ink = c(if (tonal) R.color.on_brand_container else R.color.text_primary)
+        overline(caption, cd)
+        val title = label(initial.name, 26f, bold = true, parent = cd).apply { setTextColor(ink) }
+        val sub = label("", 14f, parent = cd).apply { setTextColor(ink) }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, 0) }
         cd.addView(list)
         fun showList(p: Program) {
             list.removeAllViews()
-            p.exercises.forEach { label("• ${it.name} — ${it.target()}", 14f, parent = list) }
+            sub.text = "${p.exercises.size} exercises · ${p.exercises.sumOf { it.sets }} sets"
+            p.exercises.forEach { e ->
+                val r = row(list)
+                r.setPadding(0, dp(3), 0, dp(3))
+                label(e.name, 14f, parent = r).apply { setTextColor(ink); layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f) }
+                label("${e.sets}×${if (e.repMin == e.repMax) "${e.repMin}" else "${e.repMin}–${e.repMax}"}", 14f, bold = true, parent = r).setTextColor(ink)
+            }
         }
         showList(initial)
 
-        label("Or pick another workout:", 13f, secondary = true, parent = cd).setPadding(0, dp(12), 0, dp(4))
+        label("Or choose", 12f, secondary = true, parent = cd).setPadding(0, dp(14), 0, dp(6))
         val chips = LinearLayout(this)
         val hs = HorizontalScrollView(this)
         hs.isHorizontalScrollBarEnabled = false
@@ -320,7 +335,7 @@ class MainActivity : Activity() {
                 monday = monday.plusWeeks(1)
             }
         }
-        label("✓ done · ◐ partial · ✕ missed · – rest · tap a day for details", 11f, secondary = true, parent = cd)
+        label("✓ done   ◐ partial   ✕ missed   – rest", 11f, secondary = true, parent = cd)
             .setPadding(0, dp(8), 0, 0)
     }
 
@@ -435,7 +450,7 @@ class MainActivity : Activity() {
 
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(12), dp(24), 0) }
         label(lines.joinToString("\n"), 15f, parent = box)
-        val dlg = AlertDialog.Builder(this)
+        val dlg = MaterialAlertDialogBuilder(this)
             .setTitle(pretty(di.date))
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("OK", null)
@@ -461,7 +476,7 @@ class MainActivity : Activity() {
         val others = d.week(mondayOf(date), now).filter { it.date != date && canSwap(it.date, now) }
         if (others.isEmpty()) { alert("Nothing to swap with", "Only today and later days of this week without a logged workout or cardio can be swapped."); return }
         val names = others.map { "${pretty(it.date)} — ${if (it.kind == DayKind.REST || it.kind == DayKind.NONE) "Rest" else it.label}" }
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle("Swap ${pretty(date)} with…")
             .setItems(names.toTypedArray()) { _, i ->
                 d.addSwap(date, others[i].date)
@@ -500,7 +515,7 @@ class MainActivity : Activity() {
         val min = field("Minutes", (last?.minutes ?: 25).toString(), "minutes", decimal = false)
         val rpe = choices("Effort (RPE 1 = very easy, 10 = all-out)", (1..10).map { it.toString() }, (last?.rpe ?: 5).toString())
         val km = field("Distance in km (optional)", "", "e.g. 3.2", decimal = true)
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle("Log cardio · " + pretty(LocalDate.parse(date)))
             .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Save") { _, _ ->
@@ -528,20 +543,18 @@ class MainActivity : Activity() {
         val cardio = week.count { it.date.toString() in d.cardioDone }
 
         val cd = card()
-        label("This week", 13f, secondary = true, parent = cd)
-        val cardioText = if (cardioPlanned > 0) " · $cardio/$cardioPlanned cardio" else ""
-        label("$done/$gymPlanned gym$cardioText", 24f, bold = true, parent = cd)
+        label("This week", 17f, bold = true, parent = cd)
         val extra = listOfNotNull(
             if (partial > 0) "$partial partial" else null,
             if (missed > 0) "$missed missed" else null
         )
-        if (extra.isNotEmpty()) label(extra.joinToString(" · "), 14f, parent = cd)
+        if (extra.isNotEmpty()) label(extra.joinToString(" · "), 13f, secondary = true, parent = cd)
         val avg = d.avg7(now)
         val prev = d.avg7(now.minusDays(7))
-        if (avg != null) {
-            val vs = if (prev != null) " · ${signed(avg - prev)} kg vs last week" else ""
-            label("Weight: avg ${fmtKg(avg)} kg$vs", 14f, parent = cd)
-        }
+        val t = mutableListOf("$done/$gymPlanned" to "gym")
+        if (cardioPlanned > 0) t.add("$cardio/$cardioPlanned" to "cardio")
+        if (avg != null) t.add(fmtKg(avg) to if (prev != null) "kg avg · ${signed(avg - prev)}" else "kg avg")
+        tiles(cd, t)
     }
 
     private fun renderHistory(now: LocalDate) {
@@ -550,8 +563,7 @@ class MainActivity : Activity() {
         val cd = card()
         label("Consistency", 17f, bold = true, parent = cd)
         fun pct(v: Int?) = if (v == null) "—" else "$v%"
-        label("Last 4 weeks: ${pct(consistency(weeks.takeLast(4)))} · All time: ${pct(consistency(weeks))}", 14f, parent = cd)
-        label("Done workouts ÷ workouts that were due. Partial and missed count as not done.", 11f, secondary = true, parent = cd)
+        tiles(cd, listOf(pct(consistency(weeks.takeLast(4))) to "last 4 weeks", pct(consistency(weeks)) to "all time"))
 
         val shown = weeks.takeLast(8)
         val planned = d.template().count { it.startsWith("p:") }
@@ -570,16 +582,17 @@ class MainActivity : Activity() {
             label(w.monday.format(fmt), 10f, secondary = true, parent = col).gravity = Gravity.CENTER
             bars.addView(col, LinearLayout.LayoutParams(0, dp(130), 1f))
         }
-        label("Gym days done per week (date = Monday)", 11f, secondary = true, parent = cd)
+        label("Gym days per week", 11f, secondary = true, parent = cd)
     }
 
     private fun renderSession(s: Session) {
-        label(s.programName, 26f, bold = true)
+        overline(if (s.finished) "FINISHED ✓" else "IN PROGRESS", content).setPadding(0, dp(16), 0, 0)
+        label(s.programName, 28f, bold = true)
         val progress = label("", 14f, secondary = true)
         fun updateProgress() {
             val done = s.sets.count { it.done }
             val pct = if (s.sets.isEmpty()) 0 else done * 100 / s.sets.size
-            progress.text = "$done / ${s.sets.size} sets done ($pct%)" + if (s.finished) " · Finished ✓" else ""
+            progress.text = "$done of ${s.sets.size} sets · $pct%"
         }
         updateProgress()
         d.lastWorkoutNote(s)?.let { noteLine("Last ${s.programName}: $it", content) }
@@ -608,6 +621,7 @@ class MainActivity : Activity() {
             val rec = d.recordBefore(name, s)
             for (set in sets) {
                 val r = row(cd)
+                r.setPadding(0, dp(4), 0, dp(4))
                 label("Set ${set.setIndex + 1}", 14f, secondary = true, parent = r).minWidth = dp(52)
                 val w = numberField(set.weight?.let { fmtNum(it) } ?: "", "kg", decimal = true)
                 r.addView(w, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -620,7 +634,7 @@ class MainActivity : Activity() {
                 pb.setPadding(dp(6), 0, 0, 0)
                 fun refreshPb() { pb.visibility = if (set.isPb(rec)) View.VISIBLE else View.INVISIBLE }
                 refreshPb()
-                val cb = CheckBox(this)
+                val cb = MaterialCheckBox(this)
                 cb.isChecked = set.done
                 r.addView(cb)
                 w.afterChange { set.weight = parseNum(it); touch(s); refreshPb() }
@@ -662,7 +676,7 @@ class MainActivity : Activity() {
             }, full())
         }
         actions.addView(button("Discard workout", primary = false) {
-            AlertDialog.Builder(this)
+            MaterialAlertDialogBuilder(this)
                 .setTitle("Discard this workout?")
                 .setMessage("Everything logged in today's ${s.programName} will be deleted.")
                 .setPositiveButton("Discard") { _, _ -> d.sessions.remove(s); store.save(); render() }
@@ -736,7 +750,7 @@ class MainActivity : Activity() {
         }
         update()
         for (h in d.habits) {
-            val cb = CheckBox(this)
+            val cb = MaterialCheckBox(this)
             cb.text = h
             cb.textSize = 15f
             cb.setTextColor(c(R.color.text_primary))
@@ -755,29 +769,27 @@ class MainActivity : Activity() {
     }
 
     private fun renderHabits() {
-        label("Habits", 26f, bold = true)
+        header("Habits")
         val now = LocalDate.now()
 
-        val ic = card()
-        label("Who I'm becoming", 13f, secondary = true, parent = ic)
-        label(d.identity, 20f, bold = true, parent = ic).setTypeface(null, Typeface.BOLD_ITALIC)
+        val ic = card(tonal = true)
+        overline("WHO I'M BECOMING", ic)
+        label(d.identity, 21f, bold = true, parent = ic).apply { setTypeface(null, Typeface.BOLD_ITALIC); setTextColor(c(R.color.on_brand_container)) }
         ic.addView(small("Edit") {
             askText("Identity", d.identity, "I'm someone who…") { t ->
                 if (t.isNotBlank()) { d.identity = t.trim(); store.save(); render() }
             }
         })
-        label("Every workout, weigh-in and ticked box is a vote for this person.", 12f, secondary = true, parent = ic)
 
         val sc = card()
         label("Streaks", 17f, bold = true, parent = sc)
-        fun streak(n: Int, what: String) = label("$n  ·  $what", 16f, parent = sc).setPadding(0, dp(4), 0, dp(4))
-        streak(d.planStreak(now), "planned training days in a row not missed")
-        streak(daysInARow(now) { d.weightOn(it) != null }, "days in a row weighed in")
-        if (d.habits.isNotEmpty()) streak(daysInARow(now) { d.allHabitsDone(it) }, "days in a row with all checkboxes ticked")
+        val st = mutableListOf("${d.planStreak(now)}" to "training days", "${daysInARow(now) { d.weightOn(it) != null }}" to "weigh-ins")
+        if (d.habits.isNotEmpty()) st.add("${daysInARow(now) { d.allHabitsDone(it) }}" to "all boxes")
+        tiles(sc, st)
         val (missed, _) = d.missedRun(now)
         if (missed >= 2) label("$missed planned days missed in a row. Never miss twice — do something small today.", 14f, bold = true, parent = sc)
             .setTextColor(c(R.color.brand))
-        label("Rest days don't break the training streak. A partial workout keeps it going.", 11f, secondary = true, parent = sc)
+        label("In a row. Rest days don't break it.", 11f, secondary = true, parent = sc).setPadding(0, dp(6), 0, 0)
 
         renderHabitChecks(compact = false)
 
@@ -799,7 +811,7 @@ class MainActivity : Activity() {
     private fun renderReminderSettings() {
         val cd = card()
         label("Reminders", 17f, bold = true, parent = cd)
-        label("Each one only arrives if it's still needed (e.g. no weigh-in reminder once you've logged today).", 12f, secondary = true, parent = cd)
+        label("Only sent when still needed.", 12f, secondary = true, parent = cd)
         for (r in Reminder.values()) {
             val rw = row(cd)
             rw.setPadding(0, dp(6), 0, dp(6))
@@ -809,7 +821,7 @@ class MainActivity : Activity() {
                 TimePickerDialog(this, { _, h, m -> Reminders.set(this, r, Reminders.isOn(this, r), h, m); render() },
                     Reminders.hour(this, r), Reminders.minute(this, r), true).show()
             })
-            val sw = Switch(this)
+            val sw = MaterialSwitch(this)
             sw.isChecked = Reminders.isOn(this, r)
             sw.setOnCheckedChangeListener { _, on ->
                 if (on) askNotificationPermission()
@@ -817,8 +829,7 @@ class MainActivity : Activity() {
             }
             rw.addView(sw)
         }
-        label("Samsung phones may stop reminders and the rest timer in the background. If they don't arrive: " +
-            "App info → Battery → Unrestricted.", 12f, secondary = true, parent = cd).setPadding(0, dp(8), 0, 0)
+        label("Not arriving? App info → Battery → Unrestricted.", 12f, secondary = true, parent = cd).setPadding(0, dp(8), 0, 0)
         cd.addView(button("Open app info", primary = false) {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
         }, full())
@@ -847,7 +858,7 @@ class MainActivity : Activity() {
         if (pct < 70) msg += "\n\nThat's under 70% of the plan, so it will count as a partial session."
         val pbs = d.newPbs(s)
         if (pbs.isNotEmpty()) msg += "\n\nNew PBs 🎉\n" + pbs.joinToString("\n") { "• $it" }
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle("Finish ${s.programName}?")
             .setMessage(msg)
             .setPositiveButton("Finish") { _, _ -> s.finished = true; touch(s); stopRest(); render() }
@@ -858,10 +869,10 @@ class MainActivity : Activity() {
     // ---------------- Weight ----------------
 
     private fun renderWeight() {
-        label("Weight", 26f, bold = true)
+        header("Body")
 
         val cd = card()
-        label("Today's weight (kg)", 13f, secondary = true, parent = cd)
+        overline("TODAY'S WEIGHT (KG)", cd, tonal = false)
         val r = row(cd)
         val input = numberField(d.weightOn(today)?.let { fmtKg(it.kg) } ?: "", "e.g. 98.4", decimal = true)
         input.textSize = 22f
@@ -872,8 +883,7 @@ class MainActivity : Activity() {
             if (kg == null || kg < 20 || kg > 400) toast("Enter a weight between 20 and 400 kg")
             else { saveWeight(today, kg); hideKeyboard(); toast("Saved ${fmtKg(kg)} kg") }
         }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) })
-        label("Weigh in the morning, after the toilet, before eating or drinking — same clothes, same spot on the floor.",
-            12f, secondary = true, parent = cd).setPadding(0, dp(8), 0, 0)
+        label("Morning, after the toilet, before eating.", 12f, secondary = true, parent = cd).setPadding(0, dp(8), 0, 0)
 
         val ws = d.weights.sortedBy { it.date }
         if (ws.isEmpty()) { renderWaist(); renderPhotos(); return }
@@ -882,22 +892,20 @@ class MainActivity : Activity() {
         val avgNow = d.avg7(lastDate) ?: ws.last().kg
 
         val sc = card()
-        label("7-day average", 13f, secondary = true, parent = sc)
-        label("${fmtKg(avgNow)} kg", 30f, bold = true, parent = sc)
-        fun change(text: String, base: Double?) {
-            if (base == null) return
-            val diff = avgNow - base
-            label("$text: ${signed(diff)} kg (${signed(diff / base * 100)}%)", 14f, parent = sc)
-        }
-        change("vs 7 days ago", d.avg7(lastDate.minusDays(7)))
-        change("vs 30 days ago", d.avg7(lastDate.minusDays(30)))
-        if (firstDate != lastDate) change("Since start (${pretty(firstDate)})", ws.first().kg)
-        d.weeklyRatePct()?.let { label("Weekly rate: ${signed(it)}% of body weight (last 7 days)", 14f, bold = true, parent = sc) }
-        label("${ws.size} days logged", 12f, secondary = true, parent = sc).setPadding(0, dp(6), 0, 0)
+        overline("7-DAY AVERAGE", sc, tonal = false)
+        val big = row(sc)
+        label(fmtKg(avgNow), 40f, bold = true, parent = big)
+        label(" kg", 18f, secondary = true, parent = big)
+        d.weeklyRatePct()?.let { label("${signed(it)}% per week", 14f, bold = true, parent = sc).setTextColor(c(R.color.brand)) }
+        val ch = mutableListOf<Pair<String, String>>()
+        d.avg7(lastDate.minusDays(7))?.let { ch.add(signed(avgNow - it) to "kg · 7 days") }
+        d.avg7(lastDate.minusDays(30))?.let { ch.add(signed(avgNow - it) to "kg · 30 days") }
+        if (firstDate != lastDate) ch.add(signed(avgNow - ws.first().kg) to "kg since start")
+        if (ch.isNotEmpty()) tiles(sc, ch)
+        label("${ws.size} days logged · since ${pretty(firstDate)}", 12f, secondary = true, parent = sc).setPadding(0, dp(8), 0, 0)
         val loss = d.lossPerWeekPct2w()
         if (loss != null && loss > SPEED_LIMIT_PCT) {
-            notice("Your 7-day average has dropped about ${fmtKg(loss)}% of your body weight per week over the last 2 weeks. " +
-                "Losing this fast increases muscle loss. About 0.5–1% per week is a common target — eating a little more is fine.")
+            notice("Losing ${fmtKg(loss)}% per week over 2 weeks. That fast increases muscle loss — 0.5–1% per week is a common target.")
         }
 
         val chartCard = card()
@@ -915,20 +923,17 @@ class MainActivity : Activity() {
         chart.points = shown.map { LocalDate.parse(it.date) to it.kg }
         chart.averages = shown.map { val dt = LocalDate.parse(it.date); dt to (d.avg7(dt) ?: it.kg) }
         chartCard.addView(chart, LinearLayout.LayoutParams(MATCH, dp(240)).apply { topMargin = dp(8) })
-        label("Dots: daily weight · Line: 7-day average", 12f, secondary = true, parent = chartCard)
+        label("Dots: daily · Line: 7-day average", 11f, secondary = true, parent = chartCard)
 
         renderMilestones()
 
         val hc = card()
         label("History", 17f, bold = true, parent = hc)
-        label("Tap a day to edit or delete it.", 12f, secondary = true, parent = hc)
         hc.addView(button("Add a past day", primary = false) { pickPastDay() }, full())
         for (w in ws.reversed()) {
             val dt = LocalDate.parse(w.date)
             val avg = d.avg7(dt)
-            val t = label("${pretty(dt)}   ${fmtKg(w.kg)} kg" + (avg?.let { "   ·   avg ${fmtKg(it)}" } ?: ""), 15f, parent = hc)
-            t.setPadding(0, dp(10), 0, dp(10))
-            t.setOnClickListener { editWeight(w.date) }
+            listRow(hc, pretty(dt), "${fmtKg(w.kg)} kg", avg?.let { "avg ${fmtKg(it)}" }) { editWeight(w.date) }
         }
         renderWaist()
         renderPhotos()
@@ -976,7 +981,7 @@ class MainActivity : Activity() {
             if (cm == null || cm < 40 || cm > 250) toast("Enter a waist between 40 and 250 cm")
             else { d.setWaist(today, cm); store.save(); hideKeyboard(); render(); toast("Saved ${fmtKg(cm)} cm") }
         }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) })
-        label("Measure at the navel, relaxed, after breathing out. Once a week is enough.", 12f, secondary = true, parent = cd)
+        label("At the navel, relaxed. Once a week.", 12f, secondary = true, parent = cd)
             .setPadding(0, dp(6), 0, 0)
         val ws = d.waists
         ws.lastOrNull()?.let { lastW ->
@@ -993,18 +998,15 @@ class MainActivity : Activity() {
             chart.points = ws.map { LocalDate.parse(it.date) to it.cm }
             chart.averages = chart.points
             cd.addView(chart, LinearLayout.LayoutParams(MATCH, dp(180)).apply { topMargin = dp(8) })
-            label("Tap a measurement to edit or delete it.", 12f, secondary = true, parent = cd)
         }
         for (w in ws.reversed()) {
-            val t = label("${pretty(LocalDate.parse(w.date))}   ${fmtKg(w.cm)} cm", 15f, parent = cd)
-            t.setPadding(0, dp(10), 0, dp(10))
-            t.setOnClickListener { editWaist(w) }
+            listRow(cd, pretty(LocalDate.parse(w.date)), "${fmtKg(w.cm)} cm", null) { editWaist(w) }
         }
     }
 
     private fun editWaist(w: WaistEntry) {
         val et = numberField(fmtKg(w.cm), "cm", decimal = true)
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(pretty(LocalDate.parse(w.date)))
             .setView(padded(et))
             .setPositiveButton("Save") { _, _ ->
@@ -1084,12 +1086,12 @@ class MainActivity : Activity() {
         val iv = ImageView(this)
         iv.adjustViewBounds = true
         iv.setImageBitmap(loadBitmap(f, 1400))
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(pretty(photoDate(f)))
             .setView(iv)
             .setPositiveButton("Close", null)
             .setNeutralButton("Delete") { _, _ ->
-                AlertDialog.Builder(this)
+                MaterialAlertDialogBuilder(this)
                     .setTitle("Delete this photo?")
                     .setMessage("It's only stored in Compound, so it can't be brought back.")
                     .setPositiveButton("Delete") { _, _ -> f.delete(); thumbs.remove(f.name); render() }
@@ -1116,7 +1118,7 @@ class MainActivity : Activity() {
     // ---------------- Progress ----------------
 
     private fun renderProgress() {
-        label("Progress", 26f, bold = true)
+        header("Progress")
 
         val names = d.loggedExercises()
         val oc = card()
@@ -1141,7 +1143,7 @@ class MainActivity : Activity() {
             chart.points = hist
             chart.averages = rolling7(hist)
             oc.addView(chart, LinearLayout.LayoutParams(MATCH, dp(220)).apply { topMargin = dp(4) })
-            label("Dots: best ticked set per workout, kg × (1 + reps ÷ 30) · Line: 7-day average", 11f, secondary = true, parent = oc)
+            label("Best set per workout · Line: 7-day average", 11f, secondary = true, parent = oc)
             val allSets = d.sessions.flatMap { it.sets }.filter { it.counts() && it.exerciseName.equals(sel, ignoreCase = true) }
             if (allSets.isNotEmpty()) {
                 label("Best est. 1RM ${fmtKg(allSets.maxOf { it.e1rm() })} kg · heaviest ${fmtNum(allSets.maxOf { it.weight!! })} kg",
@@ -1165,7 +1167,7 @@ class MainActivity : Activity() {
         cchart.yFmt = { fmtNum(Math.round(it).toDouble()) }
         cchart.emptyText = "Log cardio to see minutes here"
         cc.addView(cchart, LinearLayout.LayoutParams(MATCH, dp(180)).apply { topMargin = dp(8) })
-        label("Bars: minutes per day · Line: 7-day average (minutes per day)", 11f, secondary = true, parent = cc)
+        label("Minutes per day · Line: 7-day average", 11f, secondary = true, parent = cc)
         val entries = d.cardio.map { it.date to it.text() } + d.cardioWithoutDetails().map { it to "Cardio · no details" }
         if (entries.isNotEmpty()) {
             label("Recent", 15f, bold = true, parent = cc).setPadding(0, dp(12), 0, 0)
@@ -1186,7 +1188,7 @@ class MainActivity : Activity() {
     private fun editWeight(date: String) {
         val existing = d.weightOn(date)
         val et = numberField(existing?.let { fmtKg(it.kg) } ?: "", "kg", decimal = true)
-        val b = AlertDialog.Builder(this)
+        val b = MaterialAlertDialogBuilder(this)
             .setTitle(pretty(LocalDate.parse(date)))
             .setView(padded(et))
             .setPositiveButton("Save") { _, _ ->
@@ -1207,8 +1209,7 @@ class MainActivity : Activity() {
         val editing = editingProgramId?.let { id -> d.programs.firstOrNull { it.id == id } }
         if (editing != null) { renderProgramEditor(editing); return }
 
-        label("Program", 26f, bold = true)
-        label("Your workouts. The weekly plan below decides which day each one is on.", 13f, secondary = true)
+        header("Plan")
 
         d.programs.forEachIndexed { i, p ->
             val cd = card()
@@ -1222,22 +1223,15 @@ class MainActivity : Activity() {
 
         val wc = card()
         label("Weekly plan", 17f, bold = true, parent = wc)
-        label("Weeks start on Monday. A missed workout moves to the next day, filling rest days first. Anything that doesn't fit by Sunday stays missed.",
-            12f, secondary = true, parent = wc)
+        label("Missed workouts move to the next free day until Sunday.", 12f, secondary = true, parent = wc)
         val tpl = d.template()
         listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday").forEachIndexed { i, name ->
-            val r = row(wc)
-            r.setPadding(0, dp(8), 0, dp(8))
-            label(name, 15f, parent = r).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
-            label(d.tokenName(tpl[i]), 15f, bold = true, parent = r).setTextColor(c(R.color.brand))
-            r.setOnClickListener { pickPlanDay(i, name) }
+            listRow(wc, name, d.tokenName(tpl[i]), null, accent = true) { pickPlanDay(i, name) }
         }
-        label("Tap a day to change it.", 12f, secondary = true, parent = wc)
 
         val cc = card()
         label("Cardio", 17f, bold = true, parent = cc)
         label("${d.cardioOptions.joinToString(", ")} · 20–30 min, moderate pace", 14f, parent = cc)
-        label("Log cardio (type, minutes, effort, distance) from Home or the calendar. Charts are on the Progress tab.", 12f, secondary = true, parent = cc)
 
         val ac = card()
         ac.addView(button("Add program", primary = false) {
@@ -1265,12 +1259,21 @@ class MainActivity : Activity() {
             cm.setPrimaryClip(ClipData.newPlainText("Compound programs", arr.toString(2)))
             toast("Copied. Paste it to Claude to review or improve.")
         }, full())
+
+        val dc = card()
+        val dr = row(dc)
+        val dt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dr.addView(dt, LinearLayout.LayoutParams(0, WRAP, 1f))
+        label("Backup & data", 17f, bold = true, parent = dt)
+        label("Backup, import, CSV, developer notes", 13f, secondary = true, parent = dt)
+        label("›", 26f, parent = dr).setTextColor(c(R.color.brand))
+        dc.setOnClickListener { go(5) }
     }
 
     private fun pickPlanDay(i: Int, dayName: String) {
         val tokens = d.programs.map { "p:" + it.id } + listOf("cardio", "rest")
         val names = tokens.map { d.tokenName(it) }.toTypedArray()
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(dayName)
             .setItems(names) { _, which ->
                 while (d.weekPlan.size < 7) d.weekPlan.add("rest")
@@ -1291,7 +1294,6 @@ class MainActivity : Activity() {
                 if (name.isNotBlank()) { p.name = name.trim(); changed(p) }
             }
         })
-        label("Tap an exercise to edit it.", 12f, secondary = true)
 
         p.exercises.forEachIndexed { i, e ->
             val cd = card()
@@ -1300,7 +1302,7 @@ class MainActivity : Activity() {
             if (i > 0) r.addView(small("↑") { move(p.exercises, i, -1); changed(p) })
             if (i < p.exercises.size - 1) r.addView(small("↓") { move(p.exercises, i, 1); changed(p) })
             r.addView(small("✕") {
-                AlertDialog.Builder(this).setTitle("Remove ${e.name}?")
+                MaterialAlertDialogBuilder(this).setTitle("Remove ${e.name}?")
                     .setPositiveButton("Remove") { _, _ -> p.exercises.remove(e); changed(p) }
                     .setNegativeButton("Cancel", null).show()
             })
@@ -1312,7 +1314,7 @@ class MainActivity : Activity() {
         ac.addView(button("Add exercise", primary = false) { exerciseDialog(p, null) }, full())
         ac.addView(button("Done") { editingProgramId = null; render(); scroll.scrollTo(0, 0) }, full())
         ac.addView(button("Delete program", primary = false) {
-            AlertDialog.Builder(this).setTitle("Delete ${p.name}?")
+            MaterialAlertDialogBuilder(this).setTitle("Delete ${p.name}?")
                 .setMessage("Past workouts stay in your history.")
                 .setPositiveButton("Delete") { _, _ ->
                     d.programs.remove(p); editingProgramId = null; store.save(); render()
@@ -1352,7 +1354,7 @@ class MainActivity : Activity() {
         val note = field("Note (optional, e.g. per leg)", e?.note ?: "", false)
         val sv = ScrollView(this).apply { addView(box) }
 
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(if (e == null) "Add exercise" else "Edit exercise")
             .setView(sv)
             .setPositiveButton("Save") { _, _ ->
@@ -1381,7 +1383,8 @@ class MainActivity : Activity() {
     // ---------------- Data ----------------
 
     private fun renderData() {
-        label("Data", 26f, bold = true)
+        content.addView(small("‹ Plan") { go(4) })
+        header("Backup & data")
 
         val cd = card()
         label("Backup", 17f, bold = true, parent = cd)
@@ -1409,24 +1412,20 @@ class MainActivity : Activity() {
         cd.addView(button("Export CSV for analysis", primary = false) {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_CSV)
         }, full())
-        label("Pick a folder (e.g. Download). A folder compound-$today is made there with weights.csv, sets.csv, cardio.csv and waist.csv. " +
-            "Use the JSON backup to move data between devices. Photos are never exported.", 11f, secondary = true, parent = cd)
+        label("4 CSV files into a folder you pick. Photos are never exported.", 11f, secondary = true, parent = cd)
 
         val nc = card()
         label("Developer notes", 17f, bold = true, parent = nc)
-        label("Ideas and bugs for the app. \"Export for Claude\" shares them as one message to paste into Claude.", 12f, secondary = true, parent = nc)
+        label("Ideas and bugs for the app.", 12f, secondary = true, parent = nc)
         nc.addView(button("Add note", primary = false) { editDevNote(null) }, full())
         for (n in d.devNotes.sortedByDescending { it.date }) {
-            val t = label("${n.date}  ${n.text}", 14f, parent = nc)
-            t.setPadding(0, dp(8), 0, dp(8))
-            t.setOnClickListener { editDevNote(n) }
+            listRow(nc, n.text, "", n.date) { editDevNote(n) }
         }
         if (d.devNotes.isNotEmpty()) nc.addView(button("Export for Claude") { exportForClaude() }, full())
 
         val ic = card()
         label("Import", 17f, bold = true, parent = ic)
-        label("The file is checked first and nothing changes until you confirm. A safety copy of your current data is saved before every import.",
-            13f, secondary = true, parent = ic)
+        label("Checked first; a safety copy is saved before every import.", 12f, secondary = true, parent = ic)
         ic.addView(button("Import backup file") {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
@@ -1439,7 +1438,7 @@ class MainActivity : Activity() {
         }, full())
         store.latestBackup()?.let { f ->
             ic.addView(button("Undo last import", primary = false) {
-                AlertDialog.Builder(this).setTitle("Undo last import?")
+                MaterialAlertDialogBuilder(this).setTitle("Undo last import?")
                     .setMessage("Your data goes back to how it was right before the last import.")
                     .setPositiveButton("Undo") { _, _ ->
                         try { store.restore(f); render(); toast("Restored") }
@@ -1459,7 +1458,7 @@ class MainActivity : Activity() {
         et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         et.minLines = 3
         et.gravity = Gravity.TOP or Gravity.START
-        val b = AlertDialog.Builder(this)
+        val b = MaterialAlertDialogBuilder(this)
             .setTitle(if (n == null) "New developer note" else "Developer note")
             .setView(padded(et))
             .setPositiveButton("Save") { _, _ ->
@@ -1534,7 +1533,7 @@ class MainActivity : Activity() {
         // A device with no logs yet (e.g. a fresh tablet install) only has the starting program,
         // so the backup replaces it instead of adding a second copy of every workout.
         if (store.data.sessions.isEmpty() && store.data.weights.isEmpty()) {
-            AlertDialog.Builder(this)
+            MaterialAlertDialogBuilder(this)
                 .setTitle("Import this backup?")
                 .setMessage("This device has no logs yet, so its data will be replaced by the backup " +
                     "(${file.weights.size} weight entries, ${file.sessions.size} workouts, ${file.programs.size} programs).")
@@ -1561,7 +1560,7 @@ class MainActivity : Activity() {
         }
         var msg = "New entries: ${plan.added}\nDifferent from this device: ${plan.changed}\nAlready the same: ${plan.same}"
         if (plan.firstDate != null) msg += "\nDates in file: ${plan.firstDate} → ${plan.lastDate}"
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle("Import this backup?")
             .setMessage(msg)
             .setPositiveButton("Import") { _, _ ->
@@ -1574,7 +1573,7 @@ class MainActivity : Activity() {
     private fun askConflict(file: AppData, count: Int) {
         val options = arrayOf("Keep the newer version (recommended)", "Keep this device's version", "Use the file's version")
         val modes = arrayOf(MergeMode.NEWER, MergeMode.DEVICE, MergeMode.FILE)
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle("$count entries differ. Which should win?")
             .setItems(options) { _, which -> doImport(file, modes[which]) }
             .setNegativeButton("Cancel", null)
@@ -1607,18 +1606,66 @@ class MainActivity : Activity() {
         t.text = s
         t.textSize = size
         t.setTextColor(c(if (secondary) R.color.text_secondary else R.color.text_primary))
-        if (bold) t.setTypeface(t.typeface, Typeface.BOLD)
+        if (bold) t.typeface = Typeface.create(if (size >= 20f) "sans-serif" else "sans-serif-medium", if (size >= 20f) Typeface.BOLD else Typeface.NORMAL)
+        if (size >= 24f) t.letterSpacing = -0.01f
         parent.addView(t)
         return t
     }
 
-    private fun card(): LinearLayout {
+    /** Big screen title with an optional subtitle. */
+    private fun header(title: String, subtitle: String? = null) {
+        if (subtitle != null) label(subtitle, 14f, secondary = true).setPadding(dp(4), dp(4), 0, 0)
+        label(title, 32f, bold = true).setPadding(dp(4), 0, 0, dp(4))
+    }
+
+    /** Small caps line above a card's main text. */
+    private fun overline(text: String, parent: ViewGroup, tonal: Boolean = true): TextView {
+        val t = label(text, 11f, bold = true, parent = parent)
+        t.letterSpacing = 0.08f
+        t.setTextColor(c(if (tonal && parent != content) R.color.brand else R.color.text_secondary))
+        return t
+    }
+
+    /** Rounded card; `tonal` = tinted with the brand color, for the most important card on a screen. */
+    private fun card(tonal: Boolean = false): LinearLayout {
         val l = LinearLayout(this)
         l.orientation = LinearLayout.VERTICAL
-        l.setPadding(dp(16), dp(14), dp(16), dp(14))
-        l.background = GradientDrawable().apply { setColor(c(R.color.surface)); cornerRadius = dp(16).toFloat() }
+        l.setPadding(dp(20), dp(18), dp(20), dp(18))
+        l.background = GradientDrawable().apply {
+            setColor(c(if (tonal) R.color.brand_container else R.color.surface))
+            cornerRadius = dp(24).toFloat()
+        }
         content.addView(l, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
         return l
+    }
+
+    /** A row of small stat tiles: big value + caption. */
+    private fun tiles(parent: ViewGroup, items: List<Pair<String, String>>) {
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        parent.addView(r, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+        items.forEachIndexed { i, (value, caption) ->
+            val tl = LinearLayout(this)
+            tl.orientation = LinearLayout.VERTICAL
+            tl.setPadding(dp(12), dp(10), dp(12), dp(10))
+            tl.background = GradientDrawable().apply { setColor(c(R.color.field)); cornerRadius = dp(16).toFloat() }
+            label(value, 20f, bold = true, parent = tl).maxLines = 1
+            label(caption, 12f, secondary = true, parent = tl).maxLines = 1
+            r.addView(tl, LinearLayout.LayoutParams(0, WRAP, 1f).apply { if (i > 0) marginStart = dp(8) })
+        }
+    }
+
+    /** A tappable list row: title on the left, value on the right, optional small line under the title. */
+    private fun listRow(parent: ViewGroup, title: String, value: String, sub: String?, accent: Boolean = false, onClick: () -> Unit) {
+        val r = row(parent)
+        r.setPadding(0, dp(10), 0, dp(10))
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        r.addView(left, LinearLayout.LayoutParams(0, WRAP, 1f))
+        label(title, 15f, parent = left)
+        if (sub != null) label(sub, 12f, secondary = true, parent = left)
+        if (value.isNotEmpty()) label(value, 15f, bold = true, parent = r).setTextColor(c(if (accent) R.color.brand else R.color.text_primary))
+        r.setOnClickListener { onClick() }
+        parent.addView(View(this).apply { setBackgroundColor(c(R.color.outline)) }, LinearLayout.LayoutParams(MATCH, 1))
     }
 
     private fun row(parent: ViewGroup): LinearLayout {
@@ -1631,19 +1678,20 @@ class MainActivity : Activity() {
 
     private fun full(top: Int = 8) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(top) }
 
+    /** Material 3 button: filled (primary) or tonal (secondary). */
     private fun button(s: String, primary: Boolean = true, onClick: () -> Unit): Button {
-        val b = Button(this)
+        val b = MaterialButton(this)
         b.text = s
         b.isAllCaps = false
         b.textSize = 15f
-        b.stateListAnimator = null
-        b.setTextColor(c(if (primary) R.color.on_brand else R.color.brand))
-        b.background = GradientDrawable().apply {
-            setColor(if (primary) c(R.color.brand) else 0)
-            setStroke(dp(1), c(R.color.brand))
-            cornerRadius = dp(12).toFloat()
+        b.minHeight = dp(52)
+        b.cornerRadius = dp(26)
+        b.insetTop = 0
+        b.insetBottom = 0
+        if (!primary) {
+            b.backgroundTintList = ColorStateList.valueOf(c(R.color.field))
+            b.setTextColor(c(R.color.brand))
         }
-        b.setPadding(dp(16), dp(10), dp(16), dp(10))
         b.setOnClickListener { onClick() }
         return b
     }
@@ -1652,8 +1700,9 @@ class MainActivity : Activity() {
         val t = TextView(this)
         t.text = s
         t.textSize = 15f
+        t.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         t.setTextColor(c(R.color.brand))
-        t.setPadding(dp(12), dp(8), dp(4), dp(8))
+        t.setPadding(dp(12), dp(10), dp(8), dp(10))
         t.setOnClickListener { onClick() }
         return t
     }
@@ -1662,18 +1711,18 @@ class MainActivity : Activity() {
         val t = TextView(this)
         t.text = s
         t.textSize = 14f
-        t.setPadding(dp(14), dp(8), dp(14), dp(8))
+        t.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        t.setPadding(dp(16), dp(9), dp(16), dp(9))
         t.layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) }
         t.setOnClickListener { onClick() }
         return t
     }
 
     private fun styleChip(t: TextView, selected: Boolean) {
-        t.setTextColor(c(if (selected) R.color.on_brand else R.color.brand))
+        t.setTextColor(c(if (selected) R.color.on_brand else R.color.text_primary))
         t.background = GradientDrawable().apply {
-            setColor(if (selected) c(R.color.brand) else 0)
-            setStroke(dp(1), c(R.color.brand))
-            cornerRadius = dp(20).toFloat()
+            setColor(c(if (selected) R.color.brand else R.color.field))
+            cornerRadius = dp(12).toFloat()
         }
     }
 
@@ -1683,8 +1732,11 @@ class MainActivity : Activity() {
         et.hint = hint
         et.isSingleLine = true
         et.gravity = Gravity.CENTER
+        et.textSize = 17f
         et.setTextColor(c(R.color.text_primary))
         et.setHintTextColor(c(R.color.text_secondary))
+        et.background = GradientDrawable().apply { setColor(c(R.color.field)); cornerRadius = dp(12).toFloat() }
+        et.setPadding(dp(12), dp(10), dp(12), dp(10))
         et.inputType = if (decimal) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         else InputType.TYPE_CLASS_NUMBER
         return et
@@ -1718,7 +1770,7 @@ class MainActivity : Activity() {
         } else {
             et.isSingleLine = true
         }
-        AlertDialog.Builder(this)
+        MaterialAlertDialogBuilder(this)
             .setTitle(title)
             .setView(padded(et))
             .setPositiveButton("OK") { _, _ -> onOk(et.text.toString()) }
@@ -1727,7 +1779,7 @@ class MainActivity : Activity() {
     }
 
     private fun alert(title: String, msg: String) {
-        AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton("OK", null).show()
+        MaterialAlertDialogBuilder(this).setTitle(title).setMessage(msg).setPositiveButton("OK", null).show()
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()

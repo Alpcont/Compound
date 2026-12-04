@@ -11,8 +11,8 @@ android {
         applicationId = "com.alp.compound"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.0"
+        versionCode = 8
+        versionName = "0.5.0"
     }
 
     // Fixed key so every new APK installs as an update over the previous one.
@@ -41,4 +41,8 @@ android {
     }
 }
 
-// No extra libraries — Android platform APIs only. Add one only when it saves a lot of code.
+// Material Components: the Material 3 look (bottom bar, buttons, switches, dialogs) without
+// hand-drawing every widget. The only library; everything else is Android platform APIs.
+dependencies {
+    implementation("com.google.android.material:material:1.12.0")
+}
