@@ -45,6 +45,13 @@ fun AppData.template(): List<String> = (0..6).map { i ->
     if (t.startsWith("p:") && programs.none { "p:" + it.id == t }) "rest" else t
 }
 
+/** The weekly template for one week, with that week's hand-made day swaps applied in order. */
+fun AppData.templateFor(monday: LocalDate): List<String> {
+    val t = template().toMutableList()
+    for (sw in swapsIn(monday)) { val x = t[sw.a]; t[sw.a] = t[sw.b]; t[sw.b] = x }
+    return t
+}
+
 fun AppData.tokenName(token: String): String = when {
     token == "cardio" -> "Cardio"
     token.startsWith("p:") -> programs.firstOrNull { "p:" + it.id == token }?.name ?: "Rest"
@@ -52,7 +59,8 @@ fun AppData.tokenName(token: String): String = when {
 }
 
 fun AppData.week(monday: LocalDate, today: LocalDate): List<DayInfo> {
-    val tpl = template()
+    // Swaps change this week's template first; every rule below then works as before.
+    val tpl = templateFor(monday)
     val owed = tpl.filter { it != "rest" }.toMutableList()
     val start = LocalDate.parse(planStart)
     val out = mutableListOf<DayInfo>()
@@ -148,4 +156,47 @@ fun longestRun(week: List<DayInfo>, today: LocalDate): Pair<Int, Boolean> {
         }
     }
     return best to bestCurrent
+}
+
+// ---------- Phase 4: streaks and missed runs ----------
+
+/** Day infos from the plan start up to today, newest first. */
+private fun AppData.daysBack(today: LocalDate, maxDays: Int = 400): List<DayInfo> {
+    val out = mutableListOf<DayInfo>()
+    val start = LocalDate.parse(planStart)
+    var monday = mondayOf(today)
+    while (out.size < maxDays && !monday.plusDays(6).isBefore(start)) {
+        week(monday, today).reversed().filter { !it.date.isAfter(today) && !it.date.isBefore(start) }.forEach { out.add(it) }
+        monday = monday.minusWeeks(1)
+    }
+    return out
+}
+
+private fun DayInfo.planned() = kind == DayKind.WORKOUT || kind == DayKind.CARDIO
+
+/** Planned training days in a row that were done (or partly done); rest days don't break it. */
+fun AppData.planStreak(today: LocalDate): Int {
+    var n = 0
+    for (di in daysBack(today)) {
+        if (!di.planned()) continue
+        when (di.status) {
+            DayStatus.DONE, DayStatus.PARTIAL -> n++
+            DayStatus.MISSED -> return n
+            else -> {}
+        }
+    }
+    return n
+}
+
+/** The latest run of missed planned days before today: (how many, first missed date). */
+fun AppData.missedRun(today: LocalDate): Pair<Int, LocalDate?> {
+    var n = 0
+    var first: LocalDate? = null
+    for (di in daysBack(today)) {
+        if (!di.planned() || !di.date.isBefore(today)) continue
+        if (di.status != DayStatus.MISSED) break
+        n++
+        first = di.date
+    }
+    return n to first
 }

@@ -87,18 +87,60 @@ class Session(
     var programName: String,
     var finished: Boolean,
     val sets: MutableList<SetLog>,
-    var lastModified: Long
+    var lastModified: Long,
+    // Phase 4: a note for the whole workout and one per exercise (by name), shown next time.
+    var note: String = "",
+    val exNotes: MutableMap<String, String> = mutableMapOf()
 ) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", id).put("date", date).put("programId", programId)
-        .put("programName", programName).put("finished", finished)
-        .put("sets", JSONArray().apply { sets.forEach { put(it.toJson()) } })
-        .put("lastModified", lastModified)
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+            .put("id", id).put("date", date).put("programId", programId)
+            .put("programName", programName).put("finished", finished)
+            .put("sets", JSONArray().apply { sets.forEach { put(it.toJson()) } })
+            .put("lastModified", lastModified)
+        // Only written when used, so older workouts compare as unchanged on import.
+        if (note.isNotBlank()) o.put("note", note)
+        if (exNotes.isNotEmpty()) o.put("exNotes", JSONObject().apply { exNotes.forEach { (k, v) -> put(k, v) } })
+        return o
+    }
 }
+
+class DevNote(var id: String, var date: String, var text: String, var lastModified: Long) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("date", date).put("text", text).put("lastModified", lastModified)
+}
+
+const val DEFAULT_IDENTITY = "I'm someone who never misses twice."
+val DEFAULT_HABITS = listOf("Protein target", "8k+ steps", "2–3 L water", "7+ h sleep")
 
 class WeightEntry(var id: String, var date: String, var kg: Double, var lastModified: Long) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("date", date).put("kg", kg).put("lastModified", lastModified)
+}
+
+// Phase 3: cardio sessions (type, minutes, effort RPE 1–10, optional km), waist (one per day),
+// day swaps per week (Monday date + two day indexes 0..6) and the weight milestones already celebrated.
+class CardioEntry(
+    var id: String, var date: String, var type: String, var minutes: Int, var rpe: Int, var km: Double?,
+    var lastModified: Long
+) {
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+            .put("id", id).put("date", date).put("type", type).put("minutes", minutes)
+            .put("rpe", rpe).put("lastModified", lastModified)
+        km?.let { o.put("km", it) }
+        return o
+    }
+}
+
+class Swap(val week: String, val a: Int, val b: Int) {
+    fun toJson(): JSONObject = JSONObject().put("week", week).put("a", a).put("b", b)
+    fun key(): String = "$week:${minOf(a, b)}:${maxOf(a, b)}"
+}
+
+class WaistEntry(var id: String, var date: String, var cm: Double, var lastModified: Long) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("date", date).put("cm", cm).put("lastModified", lastModified)
 }
 
 class AppData(
@@ -111,7 +153,16 @@ class AppData(
     val weekPlan: MutableList<String> = defaultWeekPlan(programs),
     val cardioDone: MutableList<String> = mutableListOf(),
     val restDays: MutableList<String> = mutableListOf(),
-    var planStart: String = LocalDate.now().toString()
+    var planStart: String = LocalDate.now().toString(),
+    val cardio: MutableList<CardioEntry> = mutableListOf(),
+    val waists: MutableList<WaistEntry> = mutableListOf(),
+    val swaps: MutableList<Swap> = mutableListOf(),
+    val milestonesShown: MutableList<Int> = mutableListOf(),
+    // Phase 4: identity line, daily checkbox habits, which habits were ticked per day, developer notes.
+    var identity: String = DEFAULT_IDENTITY,
+    val habits: MutableList<String> = DEFAULT_HABITS.toMutableList(),
+    val habitDone: MutableMap<String, MutableList<String>> = mutableMapOf(),
+    val devNotes: MutableList<DevNote> = mutableListOf()
 )
 
 fun AppData.toJson(): JSONObject = JSONObject()
@@ -126,6 +177,16 @@ fun AppData.toJson(): JSONObject = JSONObject()
     .put("cardioDone", JSONArray().apply { cardioDone.forEach { put(it) } })
     .put("restDays", JSONArray().apply { restDays.forEach { put(it) } })
     .put("planStart", planStart)
+    .put("cardio", JSONArray().apply { cardio.forEach { put(it.toJson()) } })
+    .put("waists", JSONArray().apply { waists.forEach { put(it.toJson()) } })
+    .put("swaps", JSONArray().apply { swaps.forEach { put(it.toJson()) } })
+    .put("milestonesShown", JSONArray().apply { milestonesShown.forEach { put(it) } })
+    .put("identity", identity)
+    .put("habits", JSONArray().apply { habits.forEach { put(it) } })
+    .put("habitDone", JSONObject().apply {
+        habitDone.filterValues { it.isNotEmpty() }.forEach { (d, l) -> put(d, JSONArray().apply { l.forEach { put(it) } }) }
+    })
+    .put("devNotes", JSONArray().apply { devNotes.forEach { put(it.toJson()) } })
 
 private fun strings(o: JSONObject, key: String): MutableList<String> {
     val a = o.optJSONArray(key) ?: return mutableListOf()
@@ -138,6 +199,10 @@ private fun objs(o: JSONObject, key: String): List<JSONObject> {
     val a = o.optJSONArray(key) ?: throw ImportError("Missing \"$key\" list.")
     return (0 until a.length()).map { a.getJSONObject(it) }
 }
+
+// Lists added in later versions: missing in older files means empty.
+private fun optObjs(o: JSONObject, key: String): List<JSONObject> =
+    if (o.has(key)) objs(o, key) else emptyList()
 
 private fun idOrNew(o: JSONObject): String = o.optString("id", "").ifBlank { newId() }
 
@@ -175,9 +240,21 @@ private fun parseSession(o: JSONObject): Session {
             it.optBoolean("done", false)
         )
     }.toMutableList()
+    val exNotes = mutableMapOf<String, String>()
+    o.optJSONObject("exNotes")?.let { n -> n.keys().forEach { k -> n.optString(k, "").let { if (it.isNotBlank()) exNotes[k] = it } } }
     return Session(idOrNew(o), checkDate(o.getString("date")), o.optString("programId", ""),
         o.optString("programName", "Workout"), o.optBoolean("finished", false), sets,
-        o.optLong("lastModified", 0L))
+        o.optLong("lastModified", 0L), o.optString("note", ""), exNotes)
+}
+
+private fun parseDevNote(o: JSONObject): DevNote =
+    DevNote(idOrNew(o), checkDate(o.getString("date")), o.optString("text", ""), o.optLong("lastModified", 0L))
+
+private fun parseHabitDone(o: JSONObject?): MutableMap<String, MutableList<String>> {
+    val out = mutableMapOf<String, MutableList<String>>()
+    o ?: return out
+    o.keys().forEach { k -> checkDate(k); out[k] = strings(o, k) }
+    return out
 }
 
 private fun parseWeight(o: JSONObject): WeightEntry {
@@ -185,6 +262,33 @@ private fun parseWeight(o: JSONObject): WeightEntry {
     val kg = o.getDouble("kg")
     if (kg < 20.0 || kg > 400.0) throw ImportError("Weight $kg kg on $date is out of range.")
     return WeightEntry(idOrNew(o), date, kg, o.optLong("lastModified", 0L))
+}
+
+private fun parseCardio(o: JSONObject): CardioEntry {
+    val date = checkDate(o.getString("date"))
+    val min = o.getInt("minutes")
+    if (min !in 1..600) throw ImportError("Cardio on $date: minutes must be 1–600.")
+    // Build 5 of 0.3.0 stored "machine" and an easy/moderate/hard "effort"; read those too.
+    val oldEffort = when (o.optString("effort", "").lowercase(Locale.ENGLISH)) { "easy" -> 3; "hard" -> 8; else -> 5 }
+    val rpe = o.optInt("rpe", oldEffort).coerceIn(1, 10)
+    val km = if (o.has("km") && !o.isNull("km")) o.getDouble("km") else null
+    if (km != null && (km < 0.0 || km > 300.0)) throw ImportError("Cardio on $date: distance is out of range.")
+    return CardioEntry(idOrNew(o), date, o.optString("type", o.optString("machine", "Cardio")), min, rpe, km,
+        o.optLong("lastModified", 0L))
+}
+
+private fun parseSwap(o: JSONObject): Swap {
+    val a = o.getInt("a")
+    val b = o.getInt("b")
+    if (a !in 0..6 || b !in 0..6) throw ImportError("A day swap has a day outside Monday–Sunday.")
+    return Swap(checkDate(o.getString("week")), a, b)
+}
+
+private fun parseWaist(o: JSONObject): WaistEntry {
+    val date = checkDate(o.getString("date"))
+    val cm = o.getDouble("cm")
+    if (cm < 40.0 || cm > 250.0) throw ImportError("Waist $cm cm on $date is out of range.")
+    return WaistEntry(idOrNew(o), date, cm, o.optLong("lastModified", 0L))
 }
 
 /** Reads a full data/backup file. Throws ImportError with a plain message if anything is wrong. */
@@ -217,7 +321,16 @@ fun parseData(text: String): AppData {
             plan,
             strings(root, "cardioDone").onEach { checkDate(it) },
             strings(root, "restDays").onEach { checkDate(it) },
-            checkDate(start)
+            checkDate(start),
+            optObjs(root, "cardio").map { parseCardio(it) }.sortedBy { it.date }.toMutableList(),
+            optObjs(root, "waists").map { parseWaist(it) }.sortedBy { it.date }.toMutableList(),
+            optObjs(root, "swaps").map { parseSwap(it) }.toMutableList(),
+            root.optJSONArray("milestonesShown")?.let { a -> (0 until a.length()).map { a.getInt(it) } }
+                ?.toMutableList() ?: mutableListOf(),
+            identity = root.optString("identity", "").ifBlank { DEFAULT_IDENTITY },
+            habits = if (root.has("habits")) strings(root, "habits") else DEFAULT_HABITS.toMutableList(),
+            habitDone = parseHabitDone(root.optJSONObject("habitDone")),
+            devNotes = optObjs(root, "devNotes").map { parseDevNote(it) }.toMutableList()
         )
     } catch (e: ImportError) {
         throw e
@@ -278,23 +391,93 @@ private fun <T> mergeList(
     }
 }
 
+/** Points the file's exercise ids (in its workouts) at the kept exercises, matched by name. */
+private fun relink(data: AppData, from: Program, to: Program) {
+    val exMap = mutableMapOf<String, String>()
+    for (e in from.exercises) {
+        val keep = to.exercises.firstOrNull { it.name.equals(e.name, ignoreCase = true) } ?: continue
+        exMap[e.id] = keep.id
+    }
+    for (s in data.sessions.filter { it.programId == from.id }) {
+        s.programId = to.id
+        s.sets.forEach { st -> exMap[st.exerciseId]?.let { st.exerciseId = it } }
+    }
+    data.weekPlan.replaceAll { if (it == "p:" + from.id) "p:" + to.id else it }
+}
+
+/**
+ * Each device made its own copy of the starting programs, with different ids, so an import used
+ * to add a second "Upper A" etc. A file program with no id match but the same name as a device
+ * program is treated as that program: its id (and its workouts and plan days) are moved over.
+ */
+private fun linkSamePrograms(device: AppData, file: AppData) {
+    for (fp in file.programs) {
+        if (device.programs.any { it.id == fp.id }) continue
+        val dp = device.programs.firstOrNull { d ->
+            d.name.equals(fp.name, ignoreCase = true) && file.programs.none { it.id == d.id }
+        } ?: continue
+        relink(file, fp, dp)
+        for (e in fp.exercises) {
+            dp.exercises.firstOrNull { it.name.equals(e.name, ignoreCase = true) }?.let { e.id = it.id }
+        }
+        fp.id = dp.id
+    }
+}
+
+private fun sameExercises(a: Program, b: Program): Boolean =
+    a.exercises.size == b.exercises.size && a.exercises.zip(b.exercises).all { (x, y) ->
+        x.name.equals(y.name, ignoreCase = true) && x.sets == y.sets && x.repMin == y.repMin &&
+            x.repMax == y.repMax && x.restSec == y.restSec && x.note == y.note
+    }
+
+/** Removes duplicate programs left by earlier imports (same name and exactly the same exercises). */
+fun AppData.dedupePrograms(): Boolean {
+    var changed = false
+    var i = 0
+    while (i < programs.size) {
+        val keep = programs[i]
+        val dups = programs.drop(i + 1).filter { it.name.equals(keep.name, ignoreCase = true) && sameExercises(it, keep) }
+        for (dup in dups) {
+            relink(this, dup, keep)
+            programs.remove(dup)
+            changed = true
+        }
+        i++
+    }
+    return changed
+}
+
 /** mode == null only counts; otherwise changes `device` in place. */
 fun merge(device: AppData, file: AppData, mode: MergeMode?): MergePlan {
     val s = IntArray(3)
+    linkSamePrograms(device, file)
     mergeList(device.programs, file.programs, { it.id }, { it.toJson() }, { it.lastModified }, mode, s)
     mergeList(device.sessions, file.sessions, { it.id }, { it.toJson() }, { it.lastModified }, mode, s)
     // One weight per day, so weights are matched by date.
     mergeList(device.weights, file.weights, { it.date }, { JSONObject().put("kg", it.kg) }, { it.lastModified }, mode, s)
+    mergeList(device.cardio, file.cardio, { it.id }, { it.toJson() }, { it.lastModified }, mode, s)
+    mergeList(device.waists, file.waists, { it.date }, { JSONObject().put("cm", it.cm) }, { it.lastModified }, mode, s)
+    mergeList(device.devNotes, file.devNotes, { it.id }, { it.toJson() }, { it.lastModified }, mode, s)
     if (mode != null) {
         file.cardioOptions.filter { it !in device.cardioOptions }.forEach { device.cardioOptions.add(it) }
         file.cardioDone.filter { it !in device.cardioDone }.forEach { device.cardioDone.add(it) }
         file.restDays.filter { it !in device.restDays }.forEach { device.restDays.add(it) }
         if (file.planStart < device.planStart) device.planStart = file.planStart
         if (mode == MergeMode.FILE) { device.weekPlan.clear(); device.weekPlan.addAll(file.weekPlan) }
+        file.swaps.filter { f -> device.swaps.none { it.key() == f.key() } }.forEach { device.swaps.add(it) }
+        file.milestonesShown.filter { it !in device.milestonesShown }.forEach { device.milestonesShown.add(it) }
+        file.habits.filter { it !in device.habits }.forEach { device.habits.add(it) }
+        for ((day, l) in file.habitDone) {
+            val mine = device.habitDone.getOrPut(day) { mutableListOf() }
+            l.filter { it !in mine }.forEach { mine.add(it) }
+        }
+        if (mode == MergeMode.FILE) device.identity = file.identity
         device.sessions.sortBy { it.date }
         device.weights.sortBy { it.date }
+        device.cardio.sortBy { it.date }
+        device.waists.sortBy { it.date }
     }
-    val dates = file.weights.map { it.date } + file.sessions.map { it.date }
+    val dates = file.weights.map { it.date } + file.sessions.map { it.date } + file.cardio.map { it.date }
     return MergePlan(s[0], s[1], s[2], dates.minOrNull(), dates.maxOrNull())
 }
 
@@ -317,6 +500,245 @@ fun AppData.avg7(date: LocalDate): Double? {
         !d.isBefore(from) && !d.isAfter(date)
     }.map { it.kg }
     return if (vals.isEmpty()) null else vals.average()
+}
+
+/** Change of the 7-day average over the last 7 days, as % of body weight (negative = losing). */
+fun AppData.weeklyRatePct(): Double? {
+    val last = weights.maxOfOrNull { it.date }?.let { LocalDate.parse(it) } ?: return null
+    val now = avg7(last) ?: return null
+    val before = avg7(last.minusDays(7)) ?: return null
+    return (now - before) / before * 100
+}
+
+/** Average loss per week over the last 2 weeks, as % of body weight (positive = losing). */
+fun AppData.lossPerWeekPct2w(): Double? {
+    val last = weights.maxOfOrNull { it.date }?.let { LocalDate.parse(it) } ?: return null
+    val now = avg7(last) ?: return null
+    val before = avg7(last.minusDays(14)) ?: return null
+    return (before - now) / before * 100 / 2
+}
+
+const val SPEED_LIMIT_PCT = 1.0
+
+fun AppData.startWeight(): Double? = weights.minByOrNull { it.date }?.kg
+
+fun AppData.currentAvg(): Double? = weights.maxOfOrNull { it.date }?.let { avg7(LocalDate.parse(it)) }
+
+/** Whole kg values below the starting weight that the 7-day average has reached (99, 98, …). */
+fun AppData.crossedMilestones(): List<Int> {
+    val start = startWeight() ?: return emptyList()
+    val lowest = weights.mapNotNull { avg7(LocalDate.parse(it.date)) }.minOrNull() ?: return emptyList()
+    val hi = Math.ceil(start).toInt() - 1
+    val lo = Math.ceil(lowest - 1e-9).toInt()
+    return if (lo > hi) emptyList() else (hi downTo lo).toList()
+}
+
+// ---------- Waist and cardio helpers ----------
+
+fun AppData.waistOn(date: String): WaistEntry? = waists.firstOrNull { it.date == date }
+
+fun AppData.setWaist(date: String, cm: Double) {
+    val w = waistOn(date)
+    if (w != null) { w.cm = cm; w.lastModified = nowMs() }
+    else waists.add(WaistEntry(newId(), date, cm, nowMs()))
+    waists.sortBy { it.date }
+}
+
+fun AppData.cardioOn(date: String): List<CardioEntry> = cardio.filter { it.date == date }
+
+fun AppData.logCardio(date: String, type: String, minutes: Int, rpe: Int, km: Double?) {
+    cardio.add(CardioEntry(newId(), date, type, minutes, rpe, km, nowMs()))
+    cardio.sortBy { it.date }
+    if (date !in cardioDone) cardioDone.add(date)
+}
+
+fun AppData.clearCardio(date: String) {
+    cardioDone.remove(date)
+    cardio.removeAll { it.date == date }
+}
+
+fun CardioEntry.text(): String =
+    "$type · $minutes min · RPE $rpe" + (km?.let { " · ${fmtNum(it)} km" } ?: "")
+
+/** Days marked cardio done before the cardio log existed: shown as entries without minutes. */
+fun AppData.cardioWithoutDetails(): List<String> = cardioDone.filter { d -> cardio.none { it.date == d } }.sorted()
+
+// ---------- Day swaps ----------
+
+fun AppData.swapsIn(monday: LocalDate): List<Swap> = swaps.filter { it.week == monday.toString() }
+
+fun AppData.isSwapped(date: LocalDate): Boolean {
+    val i = date.dayOfWeek.value - 1
+    return swapsIn(mondayOf(date)).any { it.a == i || it.b == i }
+}
+
+fun AppData.addSwap(a: LocalDate, b: LocalDate) {
+    swaps.add(Swap(mondayOf(a).toString(), a.dayOfWeek.value - 1, b.dayOfWeek.value - 1))
+}
+
+fun AppData.undoSwap(date: LocalDate) {
+    val i = date.dayOfWeek.value - 1
+    val w = mondayOf(date).toString()
+    swaps.removeAll { it.week == w && (it.a == i || it.b == i) }
+}
+
+// ---------- Strength progress and personal bests ----------
+
+/** Epley formula: estimated one-rep max from a set. */
+fun est1rm(kg: Double, reps: Int): Double = kg * (1 + reps / 30.0)
+
+/** A ticked set with weight and reps — the only kind that counts for progress and PBs. */
+fun SetLog.counts(): Boolean = done && (weight ?: 0.0) > 0 && (reps ?: 0) > 0
+
+fun SetLog.e1rm(): Double = est1rm(weight ?: 0.0, reps ?: 0)
+
+/** Exercises that have at least one counted set, A–Z. */
+fun AppData.loggedExercises(): List<String> =
+    sessions.flatMap { s -> s.sets.filter { it.counts() }.map { it.exerciseName } }
+        .distinctBy { it.lowercase(Locale.ENGLISH) }.sortedBy { it.lowercase(Locale.ENGLISH) }
+
+private fun Session.setsOf(name: String): List<SetLog> =
+    sets.filter { it.counts() && it.exerciseName.equals(name, ignoreCase = true) }
+
+/** Best estimated 1RM per session for one exercise, oldest first. */
+fun AppData.oneRmPerSession(name: String): List<Pair<LocalDate, Double>> =
+    sessions.mapNotNull { s -> s.setsOf(name).maxOfOrNull { it.e1rm() }?.let { LocalDate.parse(s.date) to it } }
+        .sortedBy { it.first }
+
+/** Volume (kg × reps of ticked sets) per session for one exercise, oldest first. */
+fun AppData.volumePerSession(name: String): List<Pair<LocalDate, Double>> =
+    sessions.mapNotNull { s ->
+        val l = s.setsOf(name)
+        if (l.isEmpty()) null else LocalDate.parse(s.date) to l.sumOf { it.weight!! * it.reps!! }
+    }.sortedBy { it.first }
+
+/** For each point: the mean of the points in the 7 days up to it. */
+fun rolling7(points: List<Pair<LocalDate, Double>>): List<Pair<LocalDate, Double>> =
+    points.map { (d, _) ->
+        d to points.filter { !it.first.isAfter(d) && it.first.isAfter(d.minusDays(7)) }.map { it.second }.average()
+    }
+
+/** Cardio minutes per day (days with logged minutes only). */
+fun AppData.cardioMinutesPerDay(): List<Pair<LocalDate, Double>> =
+    cardio.groupBy { it.date }.map { (d, l) -> LocalDate.parse(d) to l.sumOf { it.minutes }.toDouble() }
+        .sortedBy { it.first }
+
+/** 7-day average of cardio minutes per day (total of the last 7 days ÷ 7), for every day in the range. */
+fun cardioAvg7(perDay: List<Pair<LocalDate, Double>>): List<Pair<LocalDate, Double>> {
+    if (perDay.isEmpty()) return emptyList()
+    val out = mutableListOf<Pair<LocalDate, Double>>()
+    var d = perDay.first().first
+    val end = maxOf(perDay.last().first, LocalDate.now())
+    while (!d.isAfter(end)) {
+        val day = d
+        out.add(day to perDay.filter { !it.first.isAfter(day) && it.first.isAfter(day.minusDays(7)) }.sumOf { it.second } / 7.0)
+        d = d.plusDays(1)
+    }
+    return out
+}
+
+class Record(val e1rm: Double, val heaviest: Double)
+
+/** Best e1RM and heaviest weight for an exercise from all other sessions up to this one's date. */
+fun AppData.recordBefore(name: String, s: Session): Record? {
+    val l = sessions.filter { it !== s && it.date <= s.date }.flatMap { it.setsOf(name) }
+    if (l.isEmpty()) return null
+    return Record(l.maxOf { it.e1rm() }, l.maxOf { it.weight!! })
+}
+
+fun SetLog.isPb(rec: Record?): Boolean =
+    rec != null && counts() && (e1rm() > rec.e1rm + 1e-9 || weight!! > rec.heaviest + 1e-9)
+
+/** New PBs in a session, as plain lines: "Leg Press: 1RM 120.0 → 126.7 kg". */
+fun AppData.newPbs(s: Session): List<String> {
+    val out = mutableListOf<String>()
+    for (name in s.sets.map { it.exerciseName }.distinctBy { it.lowercase(Locale.ENGLISH) }) {
+        val rec = recordBefore(name, s) ?: continue
+        val l = s.setsOf(name)
+        if (l.isEmpty()) continue
+        val best = l.maxOf { it.e1rm() }
+        val heavy = l.maxOf { it.weight!! }
+        val parts = mutableListOf<String>()
+        if (best > rec.e1rm + 1e-9) parts.add("est. 1RM ${fmtKg(rec.e1rm)} → ${fmtKg(best)} kg")
+        if (heavy > rec.heaviest + 1e-9) parts.add("heaviest ${fmtNum(rec.heaviest)} → ${fmtNum(heavy)} kg")
+        if (parts.isNotEmpty()) out.add("$name: ${parts.joinToString(", ")}")
+    }
+    return out
+}
+
+// ---------- CSV export (one file per table) ----------
+
+private fun csv(v: Any?): String {
+    val s = v?.toString() ?: ""
+    return if (s.any { it == ',' || it == '"' || it == '\n' }) "\"" + s.replace("\"", "\"\"") + "\"" else s
+}
+
+private fun table(header: String, rows: List<List<Any?>>): String {
+    val sb = StringBuilder(header).append('\n')
+    rows.forEach { r -> sb.append(r.joinToString(",") { csv(it) }).append('\n') }
+    return sb.toString()
+}
+
+/** File name → content. Photos are never part of any export. */
+fun AppData.csvFiles(): List<Pair<String, String>> = listOf(
+    "weights.csv" to table("date,kg,avg7_kg", weights.sortedBy { it.date }.map {
+        listOf(it.date, fmtKg(it.kg), avg7(LocalDate.parse(it.date))?.let { a -> fmtKg(a) })
+    }),
+    "sets.csv" to table("date,program,exercise,set,kg,reps,done", sessions.sortedBy { it.date }.flatMap { s ->
+        s.sets.map { listOf(s.date, s.programName, it.exerciseName, it.setIndex + 1, it.weight?.let { w -> fmtNum(w) }, it.reps, if (it.done) "yes" else "no") }
+    }),
+    "cardio.csv" to table("date,type,minutes,rpe,distance_km",
+        (cardio.map { listOf(it.date, it.type, it.minutes, it.rpe, it.km?.let { k -> fmtNum(k) }) } +
+            cardioWithoutDetails().map { listOf(it, "Cardio", null, null, null) }).sortedBy { it[0] as String }),
+    "waist.csv" to table("date,cm", waists.sortedBy { it.date }.map { listOf(it.date, fmtKg(it.cm)) })
+)
+
+// ---------- Phase 4: notes, overload hints, habits ----------
+
+private fun Session.order(): Comparator<Session> = compareByDescending<Session> { it.date }.thenByDescending { it.lastModified }
+
+/** Earlier workouts than `s` (other sessions up to its date), newest first. */
+fun AppData.sessionsBefore(s: Session): List<Session> =
+    sessions.filter { it !== s && it.date <= s.date }.sortedWith(s.order())
+
+/** The note left for this exercise the last time one was written. */
+fun AppData.lastExerciseNote(name: String, s: Session): String? =
+    sessionsBefore(s).firstNotNullOfOrNull { p -> p.exNotes.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.takeIf { it.isNotBlank() } }
+
+/** The workout note from the last session of the same program that has one. */
+fun AppData.lastWorkoutNote(s: Session): String? =
+    sessionsBefore(s).firstOrNull { it.programId == s.programId && it.note.isNotBlank() }?.note
+
+const val OVERLOAD_KG = 2.5
+
+/**
+ * Suggested weight if, last time, every planned set of this exercise was ticked at the top of the
+ * rep range; null otherwise.
+ */
+fun AppData.overloadHint(ex: Exercise, s: Session): Double? {
+    val prev = sessionsBefore(s).firstNotNullOfOrNull { p ->
+        p.sets.filter { it.exerciseName.equals(ex.name, ignoreCase = true) }.takeIf { l -> l.any { it.counts() } }
+    } ?: return null
+    val done = prev.filter { it.counts() }
+    if (done.size < ex.sets || done.any { (it.reps ?: 0) < ex.repMax }) return null
+    return done.maxOf { it.weight!! } + OVERLOAD_KG
+}
+
+fun AppData.habitsDoneOn(date: String): List<String> = habitDone[date]?.filter { it in habits } ?: emptyList()
+
+fun AppData.allHabitsDone(date: String): Boolean = habits.isNotEmpty() && habits.all { it in (habitDone[date] ?: emptyList<String>()) }
+
+fun AppData.setHabit(date: String, habit: String, on: Boolean) {
+    val l = habitDone.getOrPut(date) { mutableListOf() }
+    if (on) { if (habit !in l) l.add(habit) } else l.remove(habit)
+}
+
+/** Days in a row up to today (or up to yesterday, if today isn't done yet) where `ok` is true. */
+fun daysInARow(today: LocalDate, ok: (String) -> Boolean): Int {
+    var d = if (ok(today.toString())) today else today.minusDays(1)
+    var n = 0
+    while (ok(d.toString()) && n < 3650) { n++; d = d.minusDays(1) }
+    return n
 }
 
 // ---------- Workout helpers ----------
@@ -424,7 +846,7 @@ class Store(context: Context) {
                 defaultData()
             }
         } else defaultData()
-        if (!file.exists()) save()
+        if (!file.exists() || data.dedupePrograms()) save()
     }
 
     fun json(): String = data.toJson().toString()

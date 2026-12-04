@@ -1,14 +1,26 @@
 package com.alp.compound
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -21,20 +33,27 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.Executors
 
 private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 private const val REQ_EXPORT = 1
 private const val REQ_IMPORT = 2
+private const val REQ_CSV = 3
+private const val REQ_PHOTO = 4
+private const val REQ_NOTIFY = 5
 
 class MainActivity : Activity() {
     private lateinit var store: Store
@@ -45,10 +64,14 @@ class MainActivity : Activity() {
     private var tab = 0
     private var editingProgramId: String? = null
     private var chartRange = 1
+    private var progressExercise: String? = null
 
-    private val tabNames = listOf("Home", "Weight", "Program", "Data")
-    private val ranges = listOf("1M" to 30, "3M" to 90, "6M" to 180, "All" to 0)
+    private val tabNames = listOf("Home", "Habits", "Weight", "Progress", "Program", "Data")
+    private val ranges = listOf("1W" to 7, "1M" to 30, "3M" to 90, "6M" to 180, "1Y" to 365, "All" to 0)
     private val today: String get() = LocalDate.now().toString()
+    private val thumbs = HashMap<String, Bitmap>()
+    private val worker = Executors.newSingleThreadExecutor()
+    private val restHandler = Handler(Looper.getMainLooper())
     private val d: AppData get() = store.data
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +87,18 @@ class MainActivity : Activity() {
             content.layoutParams = FrameLayout.LayoutParams(dp(720), WRAP, Gravity.CENTER_HORIZONTAL)
         }
         render()
+        setupRestBar()
+        Reminders.scheduleAll(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        tickRest()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        restHandler.removeCallbacksAndMessages(null)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -76,10 +111,13 @@ class MainActivity : Activity() {
         content.removeAllViews()
         when (tab) {
             0 -> renderToday()
-            1 -> renderWeight()
-            2 -> renderProgram()
+            1 -> renderHabits()
+            2 -> renderWeight()
+            3 -> renderProgress()
+            4 -> renderProgram()
             else -> renderData()
         }
+        checkMilestones()
     }
 
     private fun go(t: Int) {
@@ -96,7 +134,8 @@ class MainActivity : Activity() {
             val t = TextView(this)
             t.text = name
             t.gravity = Gravity.CENTER
-            t.textSize = 14f
+            t.textSize = 13f
+            t.maxLines = 1
             t.setPadding(0, dp(14), 0, dp(14))
             t.setTextColor(c(if (i == tab) R.color.brand else R.color.text_secondary))
             if (i == tab) t.setTypeface(t.typeface, Typeface.BOLD)
@@ -126,13 +165,14 @@ class MainActivity : Activity() {
         val s = d.sessionOn(today)
         if (s != null) renderSession(s) else renderPlanned(info)
 
+        renderHabitChecks(compact = true)
         renderWeekSummary(week, now)
         renderHistory(now)
 
         if (d.weightOn(today) == null) {
             val cd = card()
             label("Weight not logged today", 15f, bold = true, parent = cd)
-            cd.addView(button("Log today's weight", primary = false) { go(1) }, full())
+            cd.addView(button("Log today's weight", primary = false) { go(2) }, full())
         }
     }
 
@@ -158,9 +198,10 @@ class MainActivity : Activity() {
                 label("${d.cardioOptions.joinToString(", ")} · 20–30 min, moderate pace", 14f, parent = cd)
                 if (info.status == DayStatus.DONE) {
                     label("Done ✓", 16f, bold = true, parent = cd).setTextColor(c(R.color.brand))
-                    cd.addView(button("Undo", primary = false) { d.cardioDone.remove(today); store.save(); render() }, full())
+                    d.cardioOn(today).forEach { label(it.text(), 14f, parent = cd) }
+                    cd.addView(button("Undo", primary = false) { d.clearCardio(today); store.save(); render() }, full())
                 } else {
-                    cd.addView(button("Mark cardio done") { d.cardioDone.add(today); store.save(); render() }, full(12))
+                    cd.addView(button("Log cardio") { cardioDialog(today) }, full(12))
                     cd.addView(button("Rest today instead", primary = false) { makeRestToday() }, full())
                 }
             }
@@ -174,7 +215,9 @@ class MainActivity : Activity() {
                     label("Recovery is part of the plan. A walk still helps.", 14f, parent = cd)
                 }
                 if (today !in d.cardioDone) {
-                    cd.addView(button("I did cardio today", primary = false) { d.cardioDone.add(today); store.save(); render() }, full())
+                    cd.addView(button("I did cardio today", primary = false) { cardioDialog(today) }, full())
+                } else {
+                    d.cardioOn(today).forEach { label("Cardio done ✓ " + it.text(), 14f, parent = cd) }
                 }
                 val p = d.nextProgram() ?: return
                 renderStart(p, "Train anyway?") {}
@@ -348,6 +391,14 @@ class MainActivity : Activity() {
         return v
     }
 
+    /** A day with a logged workout or done cardio is fixed: it can't be swapped. */
+    private fun logged(date: LocalDate): Boolean {
+        val ds = date.toString()
+        return ds in d.cardioDone || d.sessions.any { it.date == ds && it.doneCount() > 0 }
+    }
+
+    private fun canSwap(date: LocalDate, now: LocalDate) = !date.isBefore(now) && !logged(date)
+
     private fun dayDialog(di: DayInfo, now: LocalDate) {
         val ds = di.date.toString()
         val lines = mutableListOf<String>()
@@ -360,7 +411,12 @@ class MainActivity : Activity() {
                 lines.add(if (di.status == DayStatus.DONE) "Counts as done." else "Under $DONE_PCT% of the plan, so it counts as partial.")
             }
             di.kind == DayKind.CARDIO -> {
-                lines.add("Cardio: ${d.cardioOptions.joinToString(", ")}, 20–30 min")
+                val entries = d.cardioOn(ds)
+                when {
+                    entries.isNotEmpty() -> entries.forEach { lines.add("Cardio: " + it.text()) }
+                    ds in d.cardioDone -> lines.add("Cardio (no details logged)")
+                    else -> lines.add("Cardio: ${d.cardioOptions.joinToString(", ")}, 20–30 min")
+                }
                 lines.add(when (di.status) {
                     DayStatus.DONE -> "Done ✓"
                     DayStatus.MISSED -> "Missed"
@@ -374,23 +430,91 @@ class MainActivity : Activity() {
             else -> lines.add(if (ds in d.restDays) "Rest day (set by you)." else "Rest day.")
         }
         if (di.shifted && di.status != DayStatus.MISSED) lines.add("\nMoved here from a missed day.")
+        val swapped = d.isSwapped(di.date)
+        if (swapped) lines.add("\nSwapped: this day's plan traded places with another day this week.")
 
-        val b = AlertDialog.Builder(this)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(12), dp(24), 0) }
+        label(lines.joinToString("\n"), 15f, parent = box)
+        val dlg = AlertDialog.Builder(this)
             .setTitle(pretty(di.date))
-            .setMessage(lines.joinToString("\n"))
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("OK", null)
+            .create()
+        fun action(text: String, f: () -> Unit) = box.addView(button(text, primary = false) { dlg.dismiss(); f() }, full())
         val future = !di.date.isBefore(now)
         when {
             future && ds in d.restDays ->
-                b.setNeutralButton("Undo rest day") { _, _ -> d.restDays.remove(ds); store.save(); render() }
+                action("Undo rest day") { d.restDays.remove(ds); store.save(); render() }
             future && s == null && (di.kind == DayKind.WORKOUT || di.kind == DayKind.CARDIO) && di.status != DayStatus.DONE ->
-                b.setNeutralButton("Make rest day") { _, _ -> d.restDays.add(ds); store.save(); render() }
+                action("Make rest day") { d.restDays.add(ds); store.save(); render() }
             !future && di.kind == DayKind.CARDIO && di.status == DayStatus.MISSED ->
-                b.setNeutralButton("Mark cardio done") { _, _ -> d.cardioDone.add(ds); store.save(); render() }
+                action("Log cardio") { cardioDialog(ds) }
             !future && di.kind == DayKind.CARDIO && di.status == DayStatus.DONE ->
-                b.setNeutralButton("Undo cardio") { _, _ -> d.cardioDone.remove(ds); store.save(); render() }
+                action("Undo cardio") { d.clearCardio(ds); store.save(); render() }
         }
-        b.show()
+        if (canSwap(di.date, now)) action("Swap with…") { swapDialog(di.date, now) }
+        if (swapped && canSwap(di.date, now)) action("Undo swap") { d.undoSwap(di.date); store.save(); render() }
+        dlg.show()
+    }
+
+    private fun swapDialog(date: LocalDate, now: LocalDate) {
+        val others = d.week(mondayOf(date), now).filter { it.date != date && canSwap(it.date, now) }
+        if (others.isEmpty()) { alert("Nothing to swap with", "Only today and later days of this week without a logged workout or cardio can be swapped."); return }
+        val names = others.map { "${pretty(it.date)} — ${if (it.kind == DayKind.REST || it.kind == DayKind.NONE) "Rest" else it.label}" }
+        AlertDialog.Builder(this)
+            .setTitle("Swap ${pretty(date)} with…")
+            .setItems(names.toTypedArray()) { _, i ->
+                d.addSwap(date, others[i].date)
+                store.save()
+                render()
+                toast("Swapped for this week only")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun cardioDialog(date: String) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), 0) }
+        fun choices(title: String, options: List<String>, start: String): () -> String {
+            label(title, 12f, secondary = true, parent = box).setPadding(0, dp(8), 0, dp(4))
+            var chosen = start
+            val r = LinearLayout(this)
+            val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(r) }
+            box.addView(hs)
+            val views = mutableListOf<TextView>()
+            fun style() = views.forEachIndexed { i, v -> styleChip(v, options[i] == chosen) }
+            options.forEach { o -> views.add(chip(o) { chosen = o; style() }.also { r.addView(it) }) }
+            style()
+            return { chosen }
+        }
+        fun field(title: String, value: String, hint: String, decimal: Boolean): EditText {
+            label(title, 12f, secondary = true, parent = box).setPadding(0, dp(12), 0, 0)
+            val et = numberField(value, hint, decimal)
+            et.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            box.addView(et, full(0))
+            return et
+        }
+        val types = d.cardioOptions.ifEmpty { mutableListOf("Cardio") }
+        val last = d.cardio.lastOrNull()
+        val type = choices("Type", types, last?.type?.takeIf { it in types } ?: types[0])
+        val min = field("Minutes", (last?.minutes ?: 25).toString(), "minutes", decimal = false)
+        val rpe = choices("Effort (RPE 1 = very easy, 10 = all-out)", (1..10).map { it.toString() }, (last?.rpe ?: 5).toString())
+        val km = field("Distance in km (optional)", "", "e.g. 3.2", decimal = true)
+        AlertDialog.Builder(this)
+            .setTitle("Log cardio · " + pretty(LocalDate.parse(date)))
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Save") { _, _ ->
+                val m = min.text.toString().trim().toIntOrNull()
+                val kmText = km.text.toString().trim()
+                val dist = if (kmText.isEmpty()) null else parseNum(kmText)
+                when {
+                    m == null || m !in 1..600 -> toast("Minutes must be 1–600, nothing saved")
+                    kmText.isNotEmpty() && (dist == null || dist < 0 || dist > 300) -> toast("Distance isn't valid, nothing saved")
+                    else -> { d.logCardio(date, type(), m, rpe().toInt(), dist); store.save(); hideKeyboard(); render() }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun renderWeekSummary(week: List<DayInfo>, now: LocalDate) {
@@ -458,13 +582,30 @@ class MainActivity : Activity() {
             progress.text = "$done / ${s.sets.size} sets done ($pct%)" + if (s.finished) " · Finished ✓" else ""
         }
         updateProgress()
+        d.lastWorkoutNote(s)?.let { noteLine("Last ${s.programName}: $it", content) }
 
         val program = d.programs.firstOrNull { it.id == s.programId }
         for ((exId, sets) in s.sets.groupBy { it.exerciseId }) {
             val ex = program?.exercises?.firstOrNull { it.id == exId }
+            val name = sets[0].exerciseName
             val cd = card()
-            label(sets[0].exerciseName, 17f, bold = true, parent = cd)
+            label(name, 17f, bold = true, parent = cd)
             if (ex != null) label(ex.target(), 13f, secondary = true, parent = cd)
+            d.lastExerciseNote(name, s)?.let { noteLine("Last time: $it", cd) }
+            val hint = ex?.let { d.overloadHint(it, s) }
+            if (ex != null && hint != null && !s.finished && sets.none { (it.weight ?: 0.0) >= hint }) {
+                val hr = row(cd)
+                label("↑ Last time every set hit ${ex.repMax} reps — try ${fmtNum(hint)} kg", 13f, bold = true, parent = hr).apply {
+                    setTextColor(c(R.color.brand))
+                    layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+                }
+                hr.addView(small("Apply") {
+                    sets.filter { !it.done }.forEach { it.weight = hint }
+                    touch(s); render()
+                })
+            }
+            val restSec = ex?.restSec ?: d.programs.flatMap { it.exercises }.firstOrNull { it.name.equals(name, ignoreCase = true) }?.restSec ?: 90
+            val rec = d.recordBefore(name, s)
             for (set in sets) {
                 val r = row(cd)
                 label("Set ${set.setIndex + 1}", 14f, secondary = true, parent = r).minWidth = dp(52)
@@ -473,16 +614,46 @@ class MainActivity : Activity() {
                 label("×", 15f, secondary = true, parent = r).setPadding(dp(8), 0, dp(8), 0)
                 val rp = numberField(set.reps?.toString() ?: "", "reps", decimal = false)
                 r.addView(rp, LinearLayout.LayoutParams(0, WRAP, 1f))
+                // "PB" shows when this ticked set beats the best est. 1RM or heaviest weight from earlier workouts.
+                val pb = label("PB", 12f, bold = true, parent = r)
+                pb.setTextColor(c(R.color.brand))
+                pb.setPadding(dp(6), 0, 0, 0)
+                fun refreshPb() { pb.visibility = if (set.isPb(rec)) View.VISIBLE else View.INVISIBLE }
+                refreshPb()
                 val cb = CheckBox(this)
                 cb.isChecked = set.done
                 r.addView(cb)
-                w.afterChange { set.weight = parseNum(it); touch(s) }
-                rp.afterChange { set.reps = it.trim().toIntOrNull(); touch(s) }
-                cb.setOnCheckedChangeListener { _, on -> set.done = on; touch(s); updateProgress() }
+                w.afterChange { set.weight = parseNum(it); touch(s); refreshPb() }
+                rp.afterChange { set.reps = it.trim().toIntOrNull(); touch(s); refreshPb() }
+                cb.setOnCheckedChangeListener { _, on ->
+                    set.done = on; touch(s); updateProgress(); refreshPb()
+                    if (on && !s.finished && restSec > 0) startRest(restSec)
+                }
+            }
+            val note = EditText(this)
+            note.setText(s.exNotes[name] ?: "")
+            note.hint = "Note for next time (e.g. seat 4)"
+            note.textSize = 14f
+            note.setTextColor(c(R.color.text_primary))
+            note.setHintTextColor(c(R.color.text_secondary))
+            note.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            cd.addView(note, full(4))
+            note.afterChange { t ->
+                if (t.isBlank()) s.exNotes.remove(name) else s.exNotes[name] = t.trim()
+                touch(s)
             }
         }
 
         val actions = card()
+        label("Workout note (shown next ${s.programName})", 12f, secondary = true, parent = actions)
+        val wn = EditText(this)
+        wn.setText(s.note)
+        wn.hint = "e.g. felt strong, gym busy"
+        wn.setTextColor(c(R.color.text_primary))
+        wn.setHintTextColor(c(R.color.text_secondary))
+        wn.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        actions.addView(wn, full(0))
+        wn.afterChange { s.note = it.trim(); touch(s) }
         if (!s.finished) {
             actions.addView(button("Finish workout") { confirmFinish(s) }, full())
         } else {
@@ -500,6 +671,168 @@ class MainActivity : Activity() {
         }, full())
     }
 
+    private fun noteLine(text: String, parent: ViewGroup) {
+        label("📝 $text", 14f, parent = parent).apply { setTextColor(c(R.color.brand)); setPadding(0, dp(4), 0, dp(4)) }
+    }
+
+    // ---------------- Rest timer ----------------
+
+    private fun setupRestBar() {
+        findViewById<View>(R.id.restSkip).setOnClickListener { stopRest() }
+        findViewById<View>(R.id.restPlus).setOnClickListener { adjustRest(15) }
+        findViewById<View>(R.id.restMinus).setOnClickListener { adjustRest(-15) }
+    }
+
+    private fun startRest(sec: Int) {
+        askNotificationPermission()
+        Reminders.startRest(this, sec)
+        tickRest()
+    }
+
+    private fun adjustRest(by: Int) {
+        val left = ((Reminders.restEnd(this) - System.currentTimeMillis()) / 1000).toInt() + by
+        if (left <= 0) stopRest() else { Reminders.startRest(this, left); tickRest() }
+    }
+
+    private fun stopRest() {
+        Reminders.cancelRest(this)
+        tickRest()
+    }
+
+    private fun tickRest() {
+        restHandler.removeCallbacksAndMessages(null)
+        val bar = findViewById<View>(R.id.restBar)
+        val left = Reminders.restEnd(this) - System.currentTimeMillis()
+        if (left <= 0) { bar.visibility = View.GONE; return }
+        bar.visibility = View.VISIBLE
+        val sec = ((left + 999) / 1000).toInt()
+        findViewById<TextView>(R.id.restText).text = String.format(Locale.US, "Rest  %d:%02d", sec / 60, sec % 60)
+        restHandler.postDelayed({ tickRest() }, 250)
+    }
+
+    private fun askNotificationPermission() {
+        if (!Reminders.canNotify(this) && Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }
+    }
+
+    // ---------------- Habits ----------------
+
+    private fun renderHabitChecks(compact: Boolean) {
+        val cd = card()
+        val head = row(cd)
+        label(if (compact) "Today's habits" else "Today's checkboxes", 17f, bold = true, parent = head)
+            .layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+        if (!compact) head.addView(small("Edit list") { editHabits() })
+        if (d.habits.isEmpty()) {
+            label("No habits yet. Add some on the Habits tab.", 14f, parent = cd)
+            return
+        }
+        val status = label("", 13f, secondary = true, parent = cd)
+        fun update() {
+            val n = d.habitsDoneOn(today).size
+            val streak = daysInARow(LocalDate.now()) { d.allHabitsDone(it) }
+            status.text = "$n of ${d.habits.size} done" + if (streak > 0) " · all ticked $streak day(s) in a row" else ""
+        }
+        update()
+        for (h in d.habits) {
+            val cb = CheckBox(this)
+            cb.text = h
+            cb.textSize = 15f
+            cb.setTextColor(c(R.color.text_primary))
+            cb.isChecked = h in d.habitsDoneOn(today)
+            cb.setOnCheckedChangeListener { _, on -> d.setHabit(today, h, on); store.save(); update() }
+            cd.addView(cb)
+        }
+    }
+
+    private fun editHabits() {
+        askText("Daily checkboxes", d.habits.joinToString("\n"), "One habit per line", multiLine = true) { text ->
+            val list = text.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            d.habits.clear(); d.habits.addAll(list)
+            store.save(); render()
+        }
+    }
+
+    private fun renderHabits() {
+        label("Habits", 26f, bold = true)
+        val now = LocalDate.now()
+
+        val ic = card()
+        label("Who I'm becoming", 13f, secondary = true, parent = ic)
+        label(d.identity, 20f, bold = true, parent = ic).setTypeface(null, Typeface.BOLD_ITALIC)
+        ic.addView(small("Edit") {
+            askText("Identity", d.identity, "I'm someone who…") { t ->
+                if (t.isNotBlank()) { d.identity = t.trim(); store.save(); render() }
+            }
+        })
+        label("Every workout, weigh-in and ticked box is a vote for this person.", 12f, secondary = true, parent = ic)
+
+        val sc = card()
+        label("Streaks", 17f, bold = true, parent = sc)
+        fun streak(n: Int, what: String) = label("$n  ·  $what", 16f, parent = sc).setPadding(0, dp(4), 0, dp(4))
+        streak(d.planStreak(now), "planned training days in a row not missed")
+        streak(daysInARow(now) { d.weightOn(it) != null }, "days in a row weighed in")
+        if (d.habits.isNotEmpty()) streak(daysInARow(now) { d.allHabitsDone(it) }, "days in a row with all checkboxes ticked")
+        val (missed, _) = d.missedRun(now)
+        if (missed >= 2) label("$missed planned days missed in a row. Never miss twice — do something small today.", 14f, bold = true, parent = sc)
+            .setTextColor(c(R.color.brand))
+        label("Rest days don't break the training streak. A partial workout keeps it going.", 11f, secondary = true, parent = sc)
+
+        renderHabitChecks(compact = false)
+
+        val lc = card()
+        label("The 4 laws, applied", 17f, bold = true, parent = lc)
+        listOf(
+            "1. Make it obvious" to "Home shows today's workout as soon as you open the app. Pack the gym bag the night before.",
+            "2. Make it attractive" to "Save a favourite podcast or playlist for the gym only.",
+            "3. Make it easy" to "Just show up. A partial workout counts, and missed days shift forward instead of piling up.",
+            "4. Make it satisfying" to "Tick every set, chase PBs, watch the 7-day average and the milestones. Never miss twice."
+        ).forEach { (h, t) ->
+            label(h, 15f, bold = true, parent = lc).setPadding(0, dp(8), 0, 0)
+            label(t, 14f, parent = lc)
+        }
+
+        renderReminderSettings()
+    }
+
+    private fun renderReminderSettings() {
+        val cd = card()
+        label("Reminders", 17f, bold = true, parent = cd)
+        label("Each one only arrives if it's still needed (e.g. no weigh-in reminder once you've logged today).", 12f, secondary = true, parent = cd)
+        for (r in Reminder.values()) {
+            val rw = row(cd)
+            rw.setPadding(0, dp(6), 0, dp(6))
+            label(r.title, 15f, parent = rw).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
+            val time = String.format(Locale.US, "%02d:%02d", Reminders.hour(this, r), Reminders.minute(this, r))
+            rw.addView(small(time) {
+                TimePickerDialog(this, { _, h, m -> Reminders.set(this, r, Reminders.isOn(this, r), h, m); render() },
+                    Reminders.hour(this, r), Reminders.minute(this, r), true).show()
+            })
+            val sw = Switch(this)
+            sw.isChecked = Reminders.isOn(this, r)
+            sw.setOnCheckedChangeListener { _, on ->
+                if (on) askNotificationPermission()
+                Reminders.set(this, r, on)
+            }
+            rw.addView(sw)
+        }
+        label("Samsung phones may stop reminders and the rest timer in the background. If they don't arrive: " +
+            "App info → Battery → Unrestricted.", 12f, secondary = true, parent = cd).setPadding(0, dp(8), 0, 0)
+        cd.addView(button("Open app info", primary = false) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+        }, full())
+        if (!Reminders.canNotify(this)) {
+            label("Notifications are off for Compound, so reminders can't show.", 13f, bold = true, parent = cd).setPadding(0, dp(8), 0, 0)
+            cd.addView(button("Allow notifications") { askNotificationPermission() }, full())
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIFY && tab == 1) render()
+    }
+
     private fun touch(s: Session) {
         s.lastModified = nowMs()
         store.save()
@@ -512,10 +845,12 @@ class MainActivity : Activity() {
         val volume = done.sumOf { (it.weight ?: 0.0) * (it.reps ?: 0) }
         var msg = "${done.size} of ${s.sets.size} sets done ($pct%)\nTotal volume: ${fmtNum(volume)} kg"
         if (pct < 70) msg += "\n\nThat's under 70% of the plan, so it will count as a partial session."
+        val pbs = d.newPbs(s)
+        if (pbs.isNotEmpty()) msg += "\n\nNew PBs 🎉\n" + pbs.joinToString("\n") { "• $it" }
         AlertDialog.Builder(this)
             .setTitle("Finish ${s.programName}?")
             .setMessage(msg)
-            .setPositiveButton("Finish") { _, _ -> s.finished = true; touch(s); render() }
+            .setPositiveButton("Finish") { _, _ -> s.finished = true; touch(s); stopRest(); render() }
             .setNegativeButton("Keep going", null)
             .show()
     }
@@ -535,13 +870,13 @@ class MainActivity : Activity() {
         r.addView(button("Save") {
             val kg = parseNum(input.text.toString())
             if (kg == null || kg < 20 || kg > 400) toast("Enter a weight between 20 and 400 kg")
-            else { d.setWeight(today, kg); store.save(); hideKeyboard(); render(); toast("Saved ${fmtKg(kg)} kg") }
+            else { saveWeight(today, kg); hideKeyboard(); toast("Saved ${fmtKg(kg)} kg") }
         }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) })
         label("Weigh in the morning, after the toilet, before eating or drinking — same clothes, same spot on the floor.",
             12f, secondary = true, parent = cd).setPadding(0, dp(8), 0, 0)
 
         val ws = d.weights.sortedBy { it.date }
-        if (ws.isEmpty()) return
+        if (ws.isEmpty()) { renderWaist(); renderPhotos(); return }
         val lastDate = LocalDate.parse(ws.last().date)
         val firstDate = LocalDate.parse(ws.first().date)
         val avgNow = d.avg7(lastDate) ?: ws.last().kg
@@ -557,7 +892,13 @@ class MainActivity : Activity() {
         change("vs 7 days ago", d.avg7(lastDate.minusDays(7)))
         change("vs 30 days ago", d.avg7(lastDate.minusDays(30)))
         if (firstDate != lastDate) change("Since start (${pretty(firstDate)})", ws.first().kg)
+        d.weeklyRatePct()?.let { label("Weekly rate: ${signed(it)}% of body weight (last 7 days)", 14f, bold = true, parent = sc) }
         label("${ws.size} days logged", 12f, secondary = true, parent = sc).setPadding(0, dp(6), 0, 0)
+        val loss = d.lossPerWeekPct2w()
+        if (loss != null && loss > SPEED_LIMIT_PCT) {
+            notice("Your 7-day average has dropped about ${fmtKg(loss)}% of your body weight per week over the last 2 weeks. " +
+                "Losing this fast increases muscle loss. About 0.5–1% per week is a common target — eating a little more is fine.")
+        }
 
         val chartCard = card()
         val chips = LinearLayout(this)
@@ -576,6 +917,8 @@ class MainActivity : Activity() {
         chartCard.addView(chart, LinearLayout.LayoutParams(MATCH, dp(240)).apply { topMargin = dp(8) })
         label("Dots: daily weight · Line: 7-day average", 12f, secondary = true, parent = chartCard)
 
+        renderMilestones()
+
         val hc = card()
         label("History", 17f, bold = true, parent = hc)
         label("Tap a day to edit or delete it.", 12f, secondary = true, parent = hc)
@@ -586,6 +929,249 @@ class MainActivity : Activity() {
             val t = label("${pretty(dt)}   ${fmtKg(w.kg)} kg" + (avg?.let { "   ·   avg ${fmtKg(it)}" } ?: ""), 15f, parent = hc)
             t.setPadding(0, dp(10), 0, dp(10))
             t.setOnClickListener { editWeight(w.date) }
+        }
+        renderWaist()
+        renderPhotos()
+    }
+
+    private fun saveWeight(date: String, kg: Double) {
+        d.setWeight(date, kg)
+        store.save()
+        render()
+    }
+
+    /** Shows the celebration once for whole kg the 7-day average has newly reached; remembers it. */
+    private fun checkMilestones() {
+        val fresh = d.crossedMilestones().filter { it !in d.milestonesShown }
+        if (fresh.isEmpty()) return
+        d.milestonesShown.addAll(fresh)
+        store.save()
+        val start = d.startWeight() ?: return
+        val lost = start - (d.currentAvg() ?: return)
+        alert("Milestone! 🎉", "Your 7-day average is below ${fresh.min()} kg.\n\n" +
+            "Total lost so far: ${fmtKg(lost)} kg since ${fmtKg(start)} kg. Small gains, repeated.")
+    }
+
+    private fun renderMilestones() {
+        val start = d.startWeight() ?: return
+        val avg = d.currentAvg() ?: return
+        val reached = d.crossedMilestones()
+        val cd = card()
+        label("Milestones", 17f, bold = true, parent = cd)
+        val next = (reached.minOrNull() ?: Math.ceil(start).toInt()) - 1
+        label("Next: $next kg · ${fmtKg(maxOf(avg - next, 0.0))} kg to go", 14f, parent = cd)
+        if (reached.isNotEmpty()) label("Reached: " + reached.joinToString(", ") { "$it" } + " kg", 14f, parent = cd)
+        label("Each whole kg below your starting weight (${fmtKg(start)} kg), by 7-day average.", 11f, secondary = true, parent = cd)
+    }
+
+    private fun renderWaist() {
+        val cd = card()
+        label("Waist (cm)", 17f, bold = true, parent = cd)
+        val r = row(cd)
+        val input = numberField(d.waistOn(today)?.let { fmtKg(it.cm) } ?: "", "e.g. 104.5", decimal = true)
+        input.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        r.addView(input, LinearLayout.LayoutParams(0, WRAP, 1f))
+        r.addView(button("Save") {
+            val cm = parseNum(input.text.toString())
+            if (cm == null || cm < 40 || cm > 250) toast("Enter a waist between 40 and 250 cm")
+            else { d.setWaist(today, cm); store.save(); hideKeyboard(); render(); toast("Saved ${fmtKg(cm)} cm") }
+        }, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) })
+        label("Measure at the navel, relaxed, after breathing out. Once a week is enough.", 12f, secondary = true, parent = cd)
+            .setPadding(0, dp(6), 0, 0)
+        val ws = d.waists
+        ws.lastOrNull()?.let { lastW ->
+            val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.parse(lastW.date), LocalDate.now())
+            if (days >= 7) label("It's been $days days since your last waist measurement — a good day for one.", 14f, parent = cd)
+                .apply { setTextColor(c(R.color.brand)); setPadding(0, dp(6), 0, 0) }
+        }
+        if (ws.size >= 2) {
+            val diff = ws.last().cm - ws.first().cm
+            label("Since start (${pretty(LocalDate.parse(ws.first().date))}): ${signed(diff)} cm", 14f, parent = cd).setPadding(0, dp(6), 0, 0)
+        }
+        if (ws.isNotEmpty()) {
+            val chart = WeightChart(this)
+            chart.points = ws.map { LocalDate.parse(it.date) to it.cm }
+            chart.averages = chart.points
+            cd.addView(chart, LinearLayout.LayoutParams(MATCH, dp(180)).apply { topMargin = dp(8) })
+            label("Tap a measurement to edit or delete it.", 12f, secondary = true, parent = cd)
+        }
+        for (w in ws.reversed()) {
+            val t = label("${pretty(LocalDate.parse(w.date))}   ${fmtKg(w.cm)} cm", 15f, parent = cd)
+            t.setPadding(0, dp(10), 0, dp(10))
+            t.setOnClickListener { editWaist(w) }
+        }
+    }
+
+    private fun editWaist(w: WaistEntry) {
+        val et = numberField(fmtKg(w.cm), "cm", decimal = true)
+        AlertDialog.Builder(this)
+            .setTitle(pretty(LocalDate.parse(w.date)))
+            .setView(padded(et))
+            .setPositiveButton("Save") { _, _ ->
+                val cm = parseNum(et.text.toString())
+                if (cm == null || cm < 40 || cm > 250) toast("Enter a waist between 40 and 250 cm")
+                else { d.setWaist(w.date, cm); store.save(); render() }
+            }
+            .setNeutralButton("Delete") { _, _ -> d.waists.remove(w); store.save(); render() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------------- Progress photos (private, never exported) ----------------
+
+    private fun photoDir(): File = File(filesDir, "photos").apply { mkdirs() }
+
+    private fun photos(): List<File> =
+        photoDir().listFiles()?.filter { it.name.endsWith(".jpg") }?.sortedBy { it.name } ?: emptyList()
+
+    private fun photoDate(f: File): LocalDate = try { LocalDate.parse(f.name.take(10)) } catch (e: Exception) { LocalDate.now() }
+
+    private fun renderPhotos() {
+        val cd = card()
+        label("Progress photos", 17f, bold = true, parent = cd)
+        label("Optional, once a month: same light, same pose. Photos stay on this device only and are never in backups or CSV.",
+            12f, secondary = true, parent = cd)
+        cd.addView(button("Add photo from gallery", primary = false) {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+            startActivityForResult(i, REQ_PHOTO)
+        }, full())
+        val list = photos()
+        if (list.isEmpty()) return
+        val cols = if (resources.configuration.screenWidthDp > 760) 4 else 3
+        var r: LinearLayout? = null
+        list.forEachIndexed { i, f ->
+            if (i % cols == 0) r = row(cd).apply { gravity = Gravity.TOP; setPadding(0, dp(8), 0, 0) }
+            val cell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(3), 0, dp(3), 0) }
+            val iv = object : ImageView(this) {
+                override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, w)
+            }
+            iv.scaleType = ImageView.ScaleType.CENTER_CROP
+            iv.setBackgroundColor(c(R.color.bg))
+            cell.addView(iv, LinearLayout.LayoutParams(MATCH, WRAP))
+            label(photoDate(f).format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH)), 11f, secondary = true, parent = cell)
+                .gravity = Gravity.CENTER
+            cell.setOnClickListener { viewPhoto(f) }
+            r!!.addView(cell, LinearLayout.LayoutParams(0, WRAP, 1f))
+            val cached = thumbs[f.name]
+            if (cached != null) iv.setImageBitmap(cached)
+            else worker.execute {
+                val b = loadBitmap(f, 360) ?: return@execute
+                runOnUiThread { thumbs[f.name] = b; iv.setImageBitmap(b) }
+            }
+        }
+        // Keep the last row's cells the same width as the others.
+        repeat((cols - list.size % cols) % cols) { r!!.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f)) }
+    }
+
+    /** Decodes a photo at about `px` pixels on its short side, turned upright using its EXIF data. */
+    private fun loadBitmap(f: File, px: Int): Bitmap? = try {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, o)
+        var sample = 1
+        while (minOf(o.outWidth, o.outHeight) / (sample * 2) >= px) sample *= 2
+        val b = BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        val deg = when (ExifInterface(f.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (b == null || deg == 0f) b
+        else Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(deg) }, true)
+    } catch (e: Exception) { null }
+
+    private fun viewPhoto(f: File) {
+        val iv = ImageView(this)
+        iv.adjustViewBounds = true
+        iv.setImageBitmap(loadBitmap(f, 1400))
+        AlertDialog.Builder(this)
+            .setTitle(pretty(photoDate(f)))
+            .setView(iv)
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Delete") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Delete this photo?")
+                    .setMessage("It's only stored in Compound, so it can't be brought back.")
+                    .setPositiveButton("Delete") { _, _ -> f.delete(); thumbs.remove(f.name); render() }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+            .show()
+    }
+
+    private fun addPhoto(uri: Uri) {
+        toast("Adding photo…")
+        worker.execute {
+            val ok = try {
+                val out = File(photoDir(), "${today}_${nowMs()}.jpg")
+                contentResolver.openInputStream(uri)!!.use { input -> out.outputStream().use { input.copyTo(it) } }
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(out.path, o)
+                if (o.outWidth <= 0) { out.delete(); false } else true
+            } catch (e: Exception) { false }
+            runOnUiThread { if (ok) render() else alert("Couldn't add photo", "This file couldn't be read as an image.") }
+        }
+    }
+
+    // ---------------- Progress ----------------
+
+    private fun renderProgress() {
+        label("Progress", 26f, bold = true)
+
+        val names = d.loggedExercises()
+        val oc = card()
+        label("Strength", 17f, bold = true, parent = oc)
+        if (names.isEmpty()) {
+            label("Tick a few sets with kg and reps to see your strength trend.", 14f, parent = oc)
+        } else {
+            val sel = progressExercise?.let { p -> names.firstOrNull { it.equals(p, ignoreCase = true) } } ?: names[0]
+            progressExercise = sel
+            val chips = LinearLayout(this)
+            val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips) }
+            oc.addView(hs, full(8))
+            names.forEach { n ->
+                val v = chip(n) { progressExercise = n; render() }
+                styleChip(v, n == sel)
+                chips.addView(v)
+            }
+
+            val hist = d.oneRmPerSession(sel)
+            label("Estimated 1RM", 15f, bold = true, parent = oc).setPadding(0, dp(12), 0, 0)
+            val chart = WeightChart(this)
+            chart.points = hist
+            chart.averages = rolling7(hist)
+            oc.addView(chart, LinearLayout.LayoutParams(MATCH, dp(220)).apply { topMargin = dp(4) })
+            label("Dots: best ticked set per workout, kg × (1 + reps ÷ 30) · Line: 7-day average", 11f, secondary = true, parent = oc)
+            val allSets = d.sessions.flatMap { it.sets }.filter { it.counts() && it.exerciseName.equals(sel, ignoreCase = true) }
+            if (allSets.isNotEmpty()) {
+                label("Best est. 1RM ${fmtKg(allSets.maxOf { it.e1rm() })} kg · heaviest ${fmtNum(allSets.maxOf { it.weight!! })} kg",
+                    14f, parent = oc).setPadding(0, dp(6), 0, 0)
+            }
+
+            label("Volume per workout", 15f, bold = true, parent = oc).setPadding(0, dp(16), 0, 0)
+            val vc = WeightChart(this)
+            vc.bars = d.volumePerSession(sel)
+            vc.yFmt = { v -> if (v >= 1000) fmtNum(Math.round(v / 100.0) / 10.0) + "k" else fmtNum(Math.round(v).toDouble()) }
+            oc.addView(vc, LinearLayout.LayoutParams(MATCH, dp(180)).apply { topMargin = dp(4) })
+            label("kg × reps of ticked sets of $sel", 11f, secondary = true, parent = oc)
+        }
+
+        val cc = card()
+        label("Cardio minutes", 17f, bold = true, parent = cc)
+        val perDay = d.cardioMinutesPerDay()
+        val cchart = WeightChart(this)
+        cchart.bars = perDay
+        cchart.averages = cardioAvg7(perDay)
+        cchart.yFmt = { fmtNum(Math.round(it).toDouble()) }
+        cchart.emptyText = "Log cardio to see minutes here"
+        cc.addView(cchart, LinearLayout.LayoutParams(MATCH, dp(180)).apply { topMargin = dp(8) })
+        label("Bars: minutes per day · Line: 7-day average (minutes per day)", 11f, secondary = true, parent = cc)
+        val entries = d.cardio.map { it.date to it.text() } + d.cardioWithoutDetails().map { it to "Cardio · no details" }
+        if (entries.isNotEmpty()) {
+            label("Recent", 15f, bold = true, parent = cc).setPadding(0, dp(12), 0, 0)
+            entries.sortedByDescending { it.first }.take(10).forEach { (date, text) ->
+                label("${pretty(LocalDate.parse(date))}   $text", 14f, parent = cc).setPadding(0, dp(4), 0, dp(4))
+            }
         }
     }
 
@@ -606,7 +1192,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Save") { _, _ ->
                 val kg = parseNum(et.text.toString())
                 if (kg == null || kg < 20 || kg > 400) toast("Enter a weight between 20 and 400 kg")
-                else { d.setWeight(date, kg); store.save(); render() }
+                else saveWeight(date, kg)
             }
             .setNegativeButton("Cancel", null)
         if (existing != null) b.setNeutralButton("Delete") { _, _ ->
@@ -651,7 +1237,7 @@ class MainActivity : Activity() {
         val cc = card()
         label("Cardio", 17f, bold = true, parent = cc)
         label("${d.cardioOptions.joinToString(", ")} · 20–30 min, moderate pace", 14f, parent = cc)
-        label("Mark cardio as done from Home. Minutes and effort come in a later update.", 12f, secondary = true, parent = cc)
+        label("Log cardio (type, minutes, effort, distance) from Home or the calendar. Charts are on the Progress tab.", 12f, secondary = true, parent = cc)
 
         val ac = card()
         ac.addView(button("Add program", primary = false) {
@@ -799,7 +1385,8 @@ class MainActivity : Activity() {
 
         val cd = card()
         label("Backup", 17f, bold = true, parent = cd)
-        label("On this device: ${d.weights.size} weight entries, ${d.sessions.size} workouts, ${d.programs.size} programs.",
+        label("On this device: ${d.weights.size} weight entries, ${d.sessions.size} workouts, ${d.cardio.size} cardio, " +
+            "${d.waists.size} waist, ${d.programs.size} programs.",
             14f, parent = cd)
         cd.addView(button("Save backup file") {
             val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -818,6 +1405,23 @@ class MainActivity : Activity() {
                 toast("Too large to share as text. Use Save backup file instead.")
             }
         }, full())
+
+        cd.addView(button("Export CSV for analysis", primary = false) {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_CSV)
+        }, full())
+        label("Pick a folder (e.g. Download). A folder compound-$today is made there with weights.csv, sets.csv, cardio.csv and waist.csv. " +
+            "Use the JSON backup to move data between devices. Photos are never exported.", 11f, secondary = true, parent = cd)
+
+        val nc = card()
+        label("Developer notes", 17f, bold = true, parent = nc)
+        label("Ideas and bugs for the app. \"Export for Claude\" shares them as one message to paste into Claude.", 12f, secondary = true, parent = nc)
+        nc.addView(button("Add note", primary = false) { editDevNote(null) }, full())
+        for (n in d.devNotes.sortedByDescending { it.date }) {
+            val t = label("${n.date}  ${n.text}", 14f, parent = nc)
+            t.setPadding(0, dp(8), 0, dp(8))
+            t.setOnClickListener { editDevNote(n) }
+        }
+        if (d.devNotes.isNotEmpty()) nc.addView(button("Export for Claude") { exportForClaude() }, full())
 
         val ic = card()
         label("Import", 17f, bold = true, parent = ic)
@@ -847,6 +1451,44 @@ class MainActivity : Activity() {
         label("Backup format: JSON, schemaVersion $SCHEMA_VERSION.", 12f, secondary = true).setPadding(0, dp(12), 0, 0)
     }
 
+    private fun editDevNote(n: DevNote?) {
+        val et = EditText(this)
+        et.setText(n?.text ?: "")
+        et.hint = "e.g. rest timer should beep louder"
+        et.setTextColor(c(R.color.text_primary))
+        et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        et.minLines = 3
+        et.gravity = Gravity.TOP or Gravity.START
+        val b = AlertDialog.Builder(this)
+            .setTitle(if (n == null) "New developer note" else "Developer note")
+            .setView(padded(et))
+            .setPositiveButton("Save") { _, _ ->
+                val t = et.text.toString().trim()
+                when {
+                    t.isEmpty() -> toast("Empty, nothing saved")
+                    n == null -> d.devNotes.add(DevNote(newId(), today, t, nowMs()))
+                    else -> { n.text = t; n.lastModified = nowMs() }
+                }
+                store.save(); render()
+            }
+            .setNegativeButton("Cancel", null)
+        if (n != null) b.setNeutralButton("Delete") { _, _ -> d.devNotes.remove(n); store.save(); render() }
+        b.show()
+    }
+
+    private fun exportForClaude() {
+        val version = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
+        val text = buildString {
+            append("Developer notes for my Android app Compound (repo Alpcont/compound), version $version, exported $today.\n")
+            append("Please help me turn these into changes, following CLAUDE.md in the repo.\n\n")
+            d.devNotes.sortedBy { it.date }.forEachIndexed { i, n -> append("${i + 1}. [${n.date}] ${n.text}\n") }
+            append("\nData on the device: ${d.sessions.size} workouts, ${d.weights.size} weigh-ins, ${d.cardio.size} cardio, ")
+            append("${d.programs.size} programs (${d.programs.joinToString(", ") { it.name }}).\n")
+        }
+        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        startActivity(Intent.createChooser(i, "Export for Claude"))
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
@@ -858,6 +1500,18 @@ class MainActivity : Activity() {
                     out.use { it.write(store.json().toByteArray()) }
                     toast("Backup saved")
                 }
+                REQ_CSV -> {
+                    val root = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+                    val folder = DocumentsContract.createDocument(contentResolver, root, DocumentsContract.Document.MIME_TYPE_DIR, "compound-$today")
+                        ?: throw Exception("Can't create a folder there")
+                    for ((name, text) in store.data.csvFiles()) {
+                        val f = DocumentsContract.createDocument(contentResolver, folder, "text/csv", name)
+                            ?: throw Exception("Can't create $name")
+                        (contentResolver.openOutputStream(f) ?: throw Exception("Can't open $name")).use { it.write(text.toByteArray()) }
+                    }
+                    alert("CSV saved", "4 files saved in the folder compound-$today.")
+                }
+                REQ_PHOTO -> addPhoto(uri)
                 REQ_IMPORT -> {
                     val text = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                         ?: throw Exception("Can't open the file")
@@ -888,6 +1542,7 @@ class MainActivity : Activity() {
                     try {
                         store.safetyBackup()
                         store.data = file
+                        store.data.dedupePrograms()
                         store.save()
                         render()
                         toast("Imported")
@@ -930,6 +1585,7 @@ class MainActivity : Activity() {
         try {
             store.safetyBackup()
             val plan = merge(store.data, file, mode)
+            store.data.dedupePrograms()
             store.save()
             render()
             toast("Imported (${plan.added} new, ${plan.changed} compared)")
