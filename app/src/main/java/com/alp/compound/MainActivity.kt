@@ -111,9 +111,11 @@ class MainActivity : AppCompatActivity() {
         if (resources.configuration.screenWidthDp > 760) {
             content.layoutParams = FrameLayout.LayoutParams(dp(720), WRAP, Gravity.CENTER_HORIZONTAL)
         }
+        if (tab == 7) tab = 6
         render()
         setupRestBar()
         Reminders.scheduleAll(this)
+        showWhatsNewOnce(this) {}
     }
 
     override fun onResume() {
@@ -123,6 +125,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (tab == 7) notesScreen.saveEditor()
         restHandler.removeCallbacksAndMessages(null)
     }
 
@@ -173,7 +176,7 @@ class MainActivity : AppCompatActivity() {
     val notesScreen by lazy { NotesScreen(this) }
 
     fun openNotes() { if (tab != 6) go(6) }
-    fun closeNote() { notesScreen.closeEditor(); go(6) }
+    fun closeNote() { val back = notesScreen.backTarget(); notesScreen.closeEditor(); go(back) }
     fun openSettings() { if (tab != 5) go(5) }
 
     /** ⚙️ or 📝 at the top right; `dot` marks open developer notes. */
@@ -215,6 +218,7 @@ class MainActivity : AppCompatActivity() {
         val s = d.sessionOn(today)
         if (s != null) renderSession(s) else renderPlanned(info)
 
+        renderPinnedNotes()
         renderHabitChecks(compact = true)
         renderWeekSummary(week, now)
         renderHistory(now)
@@ -225,6 +229,15 @@ class MainActivity : AppCompatActivity() {
             label("⚖️  Weight not logged yet", 15f, bold = true, parent = r).layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f)
             r.addView(button("Log", primary = false) { go(2) })
         }
+    }
+
+    /** Productivity and Gym notes pinned to today. */
+    private fun renderPinnedNotes() {
+        val pinned = d.notes.filter { !it.developer && !it.hidden && it.pin == today }.sortedBy { it.created }
+        if (pinned.isEmpty()) return
+        val cd = card()
+        label("📌 Pinned for today", 17f, bold = true, parent = cd)
+        for (n in pinned) listRow(cd, n.headline(), "›", if (n.section == "gym") "Gym" else "Productivity", accent = true) { notesScreen.open(n) }
     }
 
     fun notice(text: String) {
@@ -648,6 +661,17 @@ class MainActivity : AppCompatActivity() {
             val cd = card()
             label(name, 17f, bold = true, parent = cd)
             if (ex != null) label(ex.target(), 13f, secondary = true, parent = cd)
+            // Gym notes linked to this exercise: permanent cues, every time it comes up.
+            for (n in d.cuesFor(name)) {
+                val cue = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                cue.background = GradientDrawable().apply { setColor(c(R.color.brand_container)); cornerRadius = dp(12).toFloat() }
+                cue.setPadding(dp(12), dp(8), dp(12), dp(8))
+                label("📌 " + n.headline(), 14f, bold = true, parent = cue).setTextColor(c(R.color.on_brand_container))
+                val more = (if (n.title.isBlank()) n.text.substringAfter('\n', "") else n.text).trim()
+                if (more.isNotEmpty()) label(more, 13f, parent = cue).apply { setTextColor(c(R.color.on_brand_container)); maxLines = 3 }
+                cue.setOnClickListener { notesScreen.open(n) }
+                cd.addView(cue, full(6))
+            }
             d.lastExerciseNote(name, s)?.let { noteLine("Last time: $it", cd) }
             val hint = ex?.let { d.overloadHint(it, s) }
             if (ex != null && hint != null && !s.finished && sets.none { (it.weight ?: 0.0) >= hint }) {
@@ -889,7 +913,10 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("Finish ${s.programName}?")
             .setMessage(msg)
-            .setPositiveButton("Finish") { _, _ -> s.finished = true; touch(s); stopRest(); render() }
+            .setPositiveButton("Finish") { _, _ ->
+                s.finished = true; touch(s); stopRest(); render()
+                if (d.reflectionOn) notesScreen.reflect(s)
+            }
             .setNegativeButton("Keep going", null)
             .show()
     }
@@ -1545,6 +1572,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_NOTE_CAMERA || requestCode == REQ_NOTE_GALLERY) { notesScreen.onPhotoResult(requestCode, resultCode, data); return }
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) return
         try {
@@ -1694,7 +1722,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Rounded card; `tonal` = tinted with the brand color, for the most important card on a screen. */
-    fun card(tonal: Boolean = false): LinearLayout {
+    fun card(tonal: Boolean = false, parent: ViewGroup = content): LinearLayout {
         val l = LinearLayout(this)
         l.orientation = LinearLayout.VERTICAL
         l.setPadding(dp(20), dp(18), dp(20), dp(18))
@@ -1702,7 +1730,7 @@ class MainActivity : AppCompatActivity() {
             setColor(c(if (tonal) R.color.brand_container else R.color.surface))
             cornerRadius = dp(24).toFloat()
         }
-        content.addView(l, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
+        parent.addView(l, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) })
         return l
     }
 

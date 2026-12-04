@@ -27,6 +27,13 @@
             </intent-filter>
         </activity>
 
+        <!-- 0.6: hands the camera app a file for note photos (no storage permission needed). -->
+        <provider
+            android:name=".PhotoProvider"
+            android:authorities="com.alp.compound.photos"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <receiver
             android:name=".ReminderReceiver"
             android:exported="false">
