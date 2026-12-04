@@ -165,6 +165,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun go(t: Int) {
+        // Leaving the note editor any way (bottom bar included) keeps what was typed.
+        if (tab == 7 && t != 7) notesScreen.closeEditor()
         if (t >= 5 && tab < 5) returnTab = tab
         tab = t
         editingProgramId = null
