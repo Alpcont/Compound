@@ -119,6 +119,15 @@ class MainActivity : AppCompatActivity() {
         showWhatsNewOnce(this) {}
     }
 
+    /** The widget opens the app on Today. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getIntExtra("tab", -1) == 0 && ::store.isInitialized) {
+            if (tab == 7) notesScreen.closeEditor()
+            go(0)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         tickRest()
@@ -1809,7 +1818,7 @@ class MainActivity : AppCompatActivity() {
                             ?: throw Exception("Can't create $name")
                         (contentResolver.openOutputStream(f) ?: throw Exception("Can't open $name")).use { it.write(text.toByteArray()) }
                     }
-                    alert("CSV saved", "4 files saved in the folder compound-$today.")
+                    alert("CSV saved", "${store.data.csvFiles().size} files saved in the folder compound-$today.")
                 }
                 REQ_PHOTO -> addPhoto(uri)
                 REQ_IMPORT -> {

@@ -843,7 +843,16 @@ fun AppData.csvFiles(): List<Pair<String, String>> = listOf(
     "cardio.csv" to table("date,type,minutes,rpe,distance_km",
         (cardio.map { listOf(it.date, it.type, it.minutes, it.rpe, it.km?.let { k -> fmtNum(k) }) } +
             cardioWithoutDetails().map { listOf(it, "Cardio", null, null, null) }).sortedBy { it[0] as String }),
-    "waist.csv" to table("date,cm", waists.sortedBy { it.date }.map { listOf(it.date, fmtKg(it.cm)) })
+    "waist.csv" to table("date,cm", waists.sortedBy { it.date }.map { listOf(it.date, fmtKg(it.cm)) }),
+    // 0.6: one row per workout (duration, warm-up, stretching) and protein per day.
+    "sessions.csv" to table("date,program,finished,sets_done,sets_planned,volume_kg,duration_min,warmup,stretching",
+        sessions.sortedBy { it.date }.map { s ->
+            listOf(s.date, s.programName, if (s.finished) "yes" else "no", s.doneCount(), s.sets.size,
+                fmtNum(Math.round(s.volume()).toDouble()), s.minutes(), if (s.warmup) "yes" else "no", if (s.stretch) "yes" else "no")
+        }),
+    "protein.csv" to table("date,grams,target", protein.keys.sorted().filter { protein[it]?.isNotEmpty() == true }.map {
+        listOf(it, protein[it]!!.sum(), proteinTarget)
+    })
 )
 
 // ---------- Phase 4: notes, overload hints, habits ----------
@@ -984,6 +993,7 @@ fun defaultData(): AppData = AppData(
 // ---------- Storage: one JSON file in the app's private folder ----------
 
 class Store(context: Context) {
+    private val app: Context = context.applicationContext
     private val dir: File = context.filesDir
     private val file = File(dir, "data.json")
     private val backups = File(dir, "backups")
@@ -1008,6 +1018,7 @@ class Store(context: Context) {
         val tmp = File(dir, "data.json.tmp")
         tmp.writeText(json())
         if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+        CompoundWidget.refresh(app)
     }
 
     /** Saved before every import; the newest 5 are kept. */
@@ -1061,7 +1072,12 @@ fun Session.volume(): Double = sets.filter { it.done }.sumOf { (it.weight ?: 0.0
 /** Minutes from the first tick to Finish (or to now, if still going); null without a start. */
 fun Session.minutes(now: Long = nowMs()): Int? {
     if (startedAt <= 0) return null
-    val end = if (endedAt > startedAt) endedAt else if (finished) return null else now
+    // An unfinished workout from an earlier day has no sensible end, so no duration.
+    val end = when {
+        endedAt > startedAt -> endedAt
+        finished || date != LocalDate.now().toString() -> return null
+        else -> now
+    }
     return ((end - startedAt) / 60000).toInt()
 }
 

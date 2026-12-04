@@ -11,7 +11,7 @@ android {
         applicationId = "com.alp.compound"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
+        versionCode = 12
         versionName = "0.6.0"
     }
 
